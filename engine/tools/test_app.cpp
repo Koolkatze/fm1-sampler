@@ -57,6 +57,10 @@ int main() {
             app.onMidi(up, 3); run(.5);
         }
         CHECK(play(60, .2) > .0001, "virtual piano renders audible PCM without PLAY");
+        for (bool armed : {false, true, false}) {
+            s.clipRecord(0, armed); run(.1);
+            CHECK(play(60, .2) > .0001, "live piano audible with REC %s", armed ? "ON" : "OFF");
+        }
     }
 
     // Independent 8-lane drum/bass step sequencer: keyboard mapping, 64/4
