@@ -97,6 +97,8 @@ struct Session::Impl {
         std::unique_ptr<Sampler> sampler;
         mutable std::mutex infoMtx; std::string label; std::vector<float> peaks; std::shared_ptr<const SampleBuf> orig;   // for the UI threads
         // sound shaping
+        int samplerMode = Sampler::MELODIC;
+        float attack = .01f, decay = .3f, sustain = .8f, release = .3f, root = 60.f;
         Arp arp; bool arpOn = false;
         Lowpass filt; bool filtOn = false;
         Session::Lfo lfo; float lfoPhase = 0, lfoSH = 0, lfoVal = 0;
@@ -934,6 +936,10 @@ struct Session::Impl {
             Track& t = *tracks[track];
             releaseAll(t);
             std::swap(t.sampler, *holder);
+            t.sampler->setMode(t.samplerMode);
+            t.sampler->setEnv(t.attack, t.decay, t.sustain, t.release);
+            t.sampler->setRoot(t.root);
+            t.sampler->setRange(t.rangeA, t.rangeB);
             applyModeParams(t);
             { std::lock_guard<std::mutex> l(t.infoMtx); t.label = displayName.empty() ? t.sampler->label() : displayName; t.peaks = t.sampler->peaks(); t.orig = t.sampler->original(); }
             (void)kit;
@@ -1577,9 +1583,9 @@ void Session::loadSamplePath(const std::string& path, bool kit, int track,
         d->installNew(path, track, kit, displayName);
     });
 }
-void Session::setMode(int t, int m) { if (t >= 0 && t < kTracks) d->post([=] { if (d->tracks[(size_t)t]->sampler) d->tracks[(size_t)t]->sampler->setMode(m); }); }
-void Session::setEnv(int t, float a, float dc, float s, float r) { if (t >= 0 && t < kTracks) d->post([=] { if (d->tracks[(size_t)t]->sampler) d->tracks[(size_t)t]->sampler->setEnv(a, dc, s, r); }); }
-void Session::setRoot(int t, float note) { if (t >= 0 && t < kTracks) d->post([=] { if (d->tracks[(size_t)t]->sampler) d->tracks[(size_t)t]->sampler->setRoot(note); }); }
+void Session::setMode(int t, int m) { if (t >= 0 && t < kTracks) d->post([=] { auto& tr = *d->tracks[(size_t)t]; tr.samplerMode = m; if (tr.sampler) tr.sampler->setMode(m); }); }
+void Session::setEnv(int t, float a, float dc, float s, float r) { if (t >= 0 && t < kTracks) d->post([=] { auto& tr = *d->tracks[(size_t)t]; tr.attack = a; tr.decay = dc; tr.sustain = s; tr.release = r; if (tr.sampler) tr.sampler->setEnv(a, dc, s, r); }); }
+void Session::setRoot(int t, float note) { if (t >= 0 && t < kTracks) d->post([=] { auto& tr = *d->tracks[(size_t)t]; tr.root = note; if (tr.sampler) tr.sampler->setRoot(note); }); }
 float Session::detectRoot(int t) const {
     if (t < 0 || t >= kTracks) return -1.f;
     std::shared_ptr<const SampleBuf> o; { std::lock_guard<std::mutex> l(d->tracks[(size_t)t]->infoMtx); o = d->tracks[(size_t)t]->orig; }
