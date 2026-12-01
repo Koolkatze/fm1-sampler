@@ -64,6 +64,7 @@ const char* SamplerApp::noteName(int r) { return kNote[((r % 12) + 12) % 12]; }
 SamplerApp::SamplerApp(Session& s, Send send) : s_(s), send_(std::move(send)) {
     cells_.resize(400); rects_.assign(400, ~0ull); setPalette(theme::light);
     for (int& h : heldNote_) h = -1;
+    for (auto& channel : externalHeldTrack_) for (int& h : channel) h = -1;
     for (int i = 0; i < kTracks; i++) { ts_[i].vol = 0.8f; }
     refreshLibrary();
     applyFx();
@@ -1481,7 +1482,7 @@ std::string SamplerApp::loopText() const {
     if (!loopAny_) return "LOOP EMPTY";
     return fmt("LOOP %.0fBPM ", st_.bpm * tempoCorrection_) + std::to_string(st_.loopBars) + (st_.loopBars == 1 ? " BAR" : " BARS");
 }
-void SamplerApp::keyEvent(int raw, bool down) {   // MIDI scene bank in LOOP mode; ordinary keyboard elsewhere
+void SamplerApp::keyEvent(int raw, bool down, int velocity) {   // MIDI scene bank in LOOP mode; ordinary keyboard elsewhere
     if (raw < 0 || raw > 127) return;
     if (sequencerMode_) {
         if (!down || raw < 53 || raw > 79) return;
@@ -1518,15 +1519,15 @@ void SamplerApp::keyEvent(int raw, bool down) {   // MIDI scene bank in LOOP mod
             if (i >= 0) { const int d = o * kScaleN[scale_.scale] + i; keyNotes_[raw][cnt++] = scale_.root + degreeNote(d + 2, scale_.scale, 0); keyNotes_[raw][cnt++] = scale_.root + degreeNote(d + 4, scale_.scale, 0); }
         }
         keyCount_[raw] = cnt;
-        for (int j = 0; j < cnt; j++) playNote(keyNotes_[raw][j], true);
+        for (int j = 0; j < cnt; j++) playNote(keyNotes_[raw][j], true, velocity);
     } else {
         for (int j = 0; j < keyCount_[raw]; j++) playNote(keyNotes_[raw][j], false);
         keyCount_[raw] = 0;
     }
 }
-void SamplerApp::playNote(int note, bool down) {
+void SamplerApp::playNote(int note, bool down, int velocity) {
     if (note < 0 || note > 127) return;
-    if (down) { if (!padTrackWritable(track_)) return; heldNote_[note] = track_; s_.noteOn(track_, note, 100); }
+    if (down) { if (!padTrackWritable(track_)) return; heldNote_[note] = track_; s_.noteOn(track_, note, std::clamp(velocity, 1, 127)); }
     else if (heldNote_[note] >= 0) { s_.noteOff(heldNote_[note], note); heldNote_[note] = -1; }
 }
 std::vector<float> SamplerApp::peaks(int t, int bins) {
@@ -1573,6 +1574,10 @@ void SamplerApp::onMidiDisconnected() {
     }
     for (int note = 0; note < 128; ++note)
         if (heldNote_[note] >= 0) playNote(note, false);
+    for (int ch = 0; ch < 16; ++ch) for (int note = 0; note < 128; ++note) {
+        const int track = externalHeldTrack_[ch][note];
+        if (track >= 0) { s_.noteOff(track, note); externalHeldTrack_[ch][note] = -1; }
+    }
     haveDropBase_ = false;
     linkSeen_ = false;
     needClear_ = true;
@@ -1599,7 +1604,20 @@ void SamplerApp::onMidi(const uint8_t* m, size_t n) {
         }
         if (ch == 0 && type == 0xb0 && a == 18) midiControlMask_ |= 8u;
     }
-    if (ch == 0 && (type == 0x90 || type == 0x80)) keyEvent(a, type == 0x90 && b > 0);
+    if (ch == 15 && (type == 0x90 || type == 0x80)) {
+        const bool down = type == 0x90 && b > 0;
+        if (down) {
+            if (padTrackWritable(track_)) {
+                if (externalHeldTrack_[ch][a] >= 0) s_.noteOff(externalHeldTrack_[ch][a], a);
+                externalHeldTrack_[ch][a] = track_;
+                s_.noteOn(track_, a, b);
+            }
+        } else if (externalHeldTrack_[ch][a] >= 0) {
+            s_.noteOff(externalHeldTrack_[ch][a], a);
+            externalHeldTrack_[ch][a] = -1;
+        }
+    }
+    else if (ch == 0 && (type == 0x90 || type == 0x80)) keyEvent(a, type == 0x90 && b > 0, b);
     else if (ch == 1 && (type == 0x90 || type == 0x80)) button(a, type == 0x90 && b > 0);
     else if (ch == 0 && type == 0xb0) {
         if (a >= 16 && a < 23) encoder(a - 16, b - 64);

@@ -8,7 +8,11 @@
 | Encoders 0..6 | ch1 CC 16+i, relative: 64 + delta (-63..+63). Not forwarded while SCL is held |
 | Knob (10-bit) | ch1 CC 7 (MSB = adc>>3) then CC 39 ((adc&7)<<4) |
 | Battery | ch1 CC 24, adc>>3, every 2 s |
-Velocity is fixed (100; chords 85). Failed sends (queue full) are retried; state only advances on success.
+The FM-1's built-in keyboard sends fixed velocity (100; chords 85). External MIDI keyboard Note On velocity is preserved by the Android sampler. Failed sends (queue full) are retried; state only advances on success.
+
+## External MIDI keyboard through FM-1
+
+With firmware that supports MIDI Thru (for example FM1 Open V14), connect the keyboard to the FM-1 TRS MIDI IN and set **7/8 MIDI ROUTING → THRU IN = DIN** and **THRU OUT = USB**. Set the external keyboard to transmit on **MIDI channel 16**. This keeps it separate from the FM-1's own keyboard (channel 1) and panel buttons (channel 2). The Android app routes channel 16 Note On/Off directly to the currently selected sampler track, preserving velocity and keeping note ownership tied to the track that received Note On. On USB disconnect, any held external notes are released.
 
 ## Scales (firmware)
 Tables CHROM MIX MAJ MIN HMIN PHRYG MIN+ plus OFF (plain chromatic keyboard from F3). Key index k (0..26 from the left) -> degree k of the

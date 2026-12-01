@@ -1,4 +1,4 @@
-name: Build FM1 Sampler 0.42.8 sequencer lane volumes signed APK
+name: Build FM1 Sampler 0.42.9 external MIDI keyboard signed stable APK
 
 on:
   push:
@@ -15,11 +15,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: fm1-metronome-signed-test
-  cancel-in-progress: true
+  group: fm1-sampler-stable-release
+  cancel-in-progress: false
 
 jobs:
   publish-library-preview:
@@ -72,9 +72,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      # A random runner debug key would make the next preview impossible to
-      # update in place. Never publish if the owner has not installed a stable
-      # private keystore in Actions Secrets (see docs/UPDATES_WITHOUT_DATA_LOSS.md).
       - name: Require permanent APK signing identity
         env:
           FM1_SIGNING_STORE_B64: ${{ secrets.FM1_SIGNING_STORE_B64 }}
@@ -84,7 +81,7 @@ jobs:
         run: |
           if [ -z "$FM1_SIGNING_STORE_B64" ] || [ -z "$FM1_SIGNING_STORE_PASSWORD" ] || \
              [ -z "$FM1_SIGNING_KEY_ALIAS" ] || [ -z "$FM1_SIGNING_KEY_PASSWORD" ]; then
-            echo "::error::Permanent signing secrets not configured. Refusing to publish incompatible APK. See docs/UPDATES_WITHOUT_DATA_LOSS.md"
+            echo "::error::Permanent signing secrets not configured. Refusing to publish incompatible APK."
             exit 1
           fi
           umask 077
@@ -104,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::Set FM1_SIGNING_CERT_SHA256 (Actions Variable or Secret) to the public signing-certificate SHA-256 before publishing"
+            echo "::error::Set FM1_SIGNING_CERT_SHA256 to the public signing-certificate SHA-256 before publishing"
             exit 1
           fi
           apk=android/app/build/outputs/apk/debug/app-debug.apk
@@ -118,7 +115,6 @@ jobs:
             exit 1
           fi
           echo "Signing identity verified against pinned certificate SHA-256."
-
       - name: Verify compatible upgrade package identity and new version
         run: |
           set -euo pipefail
@@ -126,19 +122,43 @@ jobs:
           info=$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" | head -n 1)
           echo "$info"
           if [[ "$info" != *"name='com.ferluht.fm1sampler.scenes'"* ]] || \
-             [[ "$info" != *"versionCode='74'"* ]]; then
+             [[ "$info" != *"versionCode='75'"* ]]; then
             echo "::error::APK package or version changed; refusing to publish an incompatible upgrade"
             exit 1
           fi
       - name: Stage and check APK
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/FM1-Sampler-PadEdit-0.42.8-signed.apk
-          unzip -t dist/FM1-Sampler-PadEdit-0.42.8-signed.apk | tail -n 1
-          sha256sum dist/FM1-Sampler-PadEdit-0.42.8-signed.apk
-      - name: Upload pinned-certificate APK as test-only artifact
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/FM1-Sampler-0.42.9-signed.apk
+          unzip -t dist/FM1-Sampler-0.42.9-signed.apk | tail -n 1
+          sha256sum dist/FM1-Sampler-0.42.9-signed.apk
+      - name: Upload signed APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FM1-Sampler-0.42.8-PadEdit-Signed
-          path: dist/FM1-Sampler-PadEdit-0.42.8-signed.apk
+          name: FM1-Sampler-0.42.9-Signed-Stable
+          path: dist/FM1-Sampler-0.42.9-signed.apk
           if-no-files-found: error
+      - name: Publish stable GitHub Release
+        uses: softprops/action-gh-release@v3.0.4
+        with:
+          tag_name: v0.42.9
+          target_commitish: ${{ github.sha }}
+          name: FM1 Sampler 0.42.9 — External MIDI Keyboard
+          body: |
+            ## FM1 Sampler 0.42.9 — External MIDI Keyboard
+
+            - Adds external MIDI keyboard input through the M-VAVE FM1 USB MIDI connection.
+            - Uses MIDI channel 16 for the external keyboard, separate from the FM1 built-in keyboard (channel 1) and panel controls (channel 2).
+            - Preserves incoming note velocity.
+            - Keeps Note Off assigned to the track that received Note On, even if the selected track changes.
+            - Releases held external notes when the USB MIDI device disconnects.
+
+            **Setup:** On compatible FM1 Open V14 firmware, set 7/8 MIDI ROUTING → THRU IN = DIN and THRU OUT = USB. Set the external keyboard to MIDI channel 16.
+
+            **Update safety:** This APK is signed only after the workflow verifies the permanent signing certificate SHA-256 and confirms the package ID and increasing version code.
+          previous_tag: v0.42.8
+          generate_release_notes: true
+          prerelease: false
+          make_latest: true
+          files: dist/FM1-Sampler-0.42.9-signed.apk
+          fail_on_unmatched_files: true
