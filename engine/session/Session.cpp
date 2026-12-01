@@ -1361,7 +1361,8 @@ struct Session::Impl {
                 pos = std::fmod(pos, (double)loopSamples);
         }
         if (scrubbing) { pos = tapeEnd; }
-        if (stopping && !scrubbing && (rate <= 0.0 || !tl)) { playing = false; stopping = false; rate = 1.0; for (auto& t : tracks) releaseAll(*t); }
+        // Transport controls recorded tape only; live instrument voices remain playable.
+        if (stopping && !scrubbing && (rate <= 0.0 || !tl)) { playing = false; stopping = false; rate = 1.0; }
         if (sampling) a_sampleSec = (float)sampleBuf.size() / sr;
     }
 };
@@ -1404,7 +1405,7 @@ void Session::process(float* out, const float* in, int frames) {
             } else {
                 d->songPlaying = false; d->playing = false; d->stopping = false;
                 d->pos = d->tapePos = 0;
-                for (auto& track : d->tracks) d->releaseAll(*track);
+                // Ending the arrangement must not silence manually held notes.
             }
         } else if (timeline && !d->songPlaying && d->pendingScene >= 0 &&
                    (wrapped || (oldPos < d->pendingAt &&
