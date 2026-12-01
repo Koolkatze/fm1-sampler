@@ -60,32 +60,31 @@ struct Engine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamEr
         streamDead = false;
         if (strictPhoneOutput && !dev) { LOG("MONITOR requires an explicit built-in phone speaker/earpiece"); return -3; } streamRaw = nullptr;
         if (stream) { stream->close(); stream.reset(); }
-        oboe::Result r = oboe::Result::ErrorInternal;
-        for (int attempt = 0; attempt < (strictPhoneOutput ? 2 : 3); attempt++) {   // MON never falls back to the default USB device
+        for (int attempt = 0; attempt < (strictPhoneOutput ? 3 : 4); ++attempt) {
             oboe::AudioStreamBuilder b;
-            b.setDirection(oboe::Direction::Output)->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-                ->setSharingMode(attempt == 0 ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared)->setFormat(oboe::AudioFormat::Float)->setChannelCount(2)
+            b.setDirection(oboe::Direction::Output)
+                ->setPerformanceMode(attempt < 2 ? oboe::PerformanceMode::LowLatency : oboe::PerformanceMode::None)
+                ->setSharingMode(attempt == 0 ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared)
+                ->setFormat(oboe::AudioFormat::Float)->setChannelCount(2)
                 ->setSampleRate(44100)->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
                 ->setUsage(oboe::Usage::Media)->setDataCallback(this)->setErrorCallback(this);
-            if (dev && attempt < 2) b.setDeviceId(dev);
-            r = b.openStream(stream);
-            if (r == oboe::Result::OK) break;
-            LOG("open failed (attempt %d): %s", attempt, oboe::convertToText(r));
-            stream.reset();
-        }
-        if (r != oboe::Result::OK) return -1;
-        streamRaw = stream.get();
-        stream->setBufferSizeInFrames(stream->getFramesPerBurst() * 2);
-        r = stream->requestStart();
-        if (r == oboe::Result::OK && strictPhoneOutput && stream->getDeviceId() != dev) {
-            LOG("MONITOR route mismatch: requested phone device %d, actual %d", dev, stream->getDeviceId());
+            if (dev && attempt < 3) b.setDeviceId(dev);
+            if (attempt >= 2) b.setAudioApi(oboe::AudioApi::OpenSLES);
+            auto r = b.openStream(stream);
+            if (r != oboe::Result::OK || !stream) { stream.reset(); continue; }
+            streamRaw = stream.get();
+            stream->setBufferSizeInFrames(stream->getFramesPerBurst() * 2);
+            r = stream->requestStart();
+            if (r == oboe::Result::OK && (!strictPhoneOutput || stream->getDeviceId() == dev)) {
+                LOG("audio started attempt %d device %d", attempt, stream->getDeviceId());
+                return 0;
+            }
+            LOG("audio start failed attempt %d: %s", attempt, oboe::convertToText(r));
             streamRaw = nullptr;
-            stream->stop(); stream->close(); stream.reset();
-            return -4;
+            stream->close(); stream.reset();
         }
-        LOG("stream started: rate %d burst %d buffer %d sharing %d perf %d dev %d", stream->getSampleRate(), stream->getFramesPerBurst(),
-            stream->getBufferSizeInFrames(), (int)stream->getSharingMode(), (int)stream->getPerformanceMode(), stream->getDeviceId());
-        return r == oboe::Result::OK ? 0 : -2;
+        streamDead = true;
+        return -2;
     }
     int startInput(int dev) {
         std::lock_guard<std::mutex> lk(streamMtx);
