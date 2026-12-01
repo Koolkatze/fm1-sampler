@@ -373,6 +373,7 @@ private:
     int lastMidiChannel_ = -1, lastMidiData_ = -1;
     bool lastMidiController_ = false, lastMidiPressed_ = false;
     int heldNote_[128];
+    int externalHeldTrack_[16][128] = {}; // independent note ownership for external MIDI channels
     int keyNotes_[128][3] = {}; int keyCount_[128] = {};
     bool fwDirty_ = true; uint32_t lenAt_ = 0;
     int cueDivision_ = 4;                 // 1/4 default, interleaved straight / triplet up to 1/32T
