@@ -64,6 +64,7 @@ const char* SamplerApp::noteName(int r) { return kNote[((r % 12) + 12) % 12]; }
 SamplerApp::SamplerApp(Session& s, Send send) : s_(s), send_(std::move(send)) {
     cells_.resize(400); rects_.assign(400, ~0ull); setPalette(theme::light);
     for (int& h : heldNote_) h = -1;
+    for (auto& channel : externalHeldTrack_) for (int& h : channel) h = -1;
     for (int i = 0; i < kTracks; i++) { ts_[i].vol = 0.8f; }
     refreshLibrary();
     applyFx();
@@ -1573,6 +1574,10 @@ void SamplerApp::onMidiDisconnected() {
     }
     for (int note = 0; note < 128; ++note)
         if (heldNote_[note] >= 0) playNote(note, false);
+    for (int ch = 0; ch < 16; ++ch) for (int note = 0; note < 128; ++note) {
+        const int track = externalHeldTrack_[ch][note];
+        if (track >= 0) { s_.noteOff(track, note); externalHeldTrack_[ch][note] = -1; }
+    }
     haveDropBase_ = false;
     linkSeen_ = false;
     needClear_ = true;
@@ -1599,7 +1604,20 @@ void SamplerApp::onMidi(const uint8_t* m, size_t n) {
         }
         if (ch == 0 && type == 0xb0 && a == 18) midiControlMask_ |= 8u;
     }
-    if (ch == 0 && (type == 0x90 || type == 0x80)) keyEvent(a, type == 0x90 && b > 0, b);
+    if (ch == 15 && (type == 0x90 || type == 0x80)) {
+        const bool down = type == 0x90 && b > 0;
+        if (down) {
+            if (padTrackWritable(track_)) {
+                if (externalHeldTrack_[ch][a] >= 0) s_.noteOff(externalHeldTrack_[ch][a], a);
+                externalHeldTrack_[ch][a] = track_;
+                s_.noteOn(track_, a, b);
+            }
+        } else if (externalHeldTrack_[ch][a] >= 0) {
+            s_.noteOff(externalHeldTrack_[ch][a], a);
+            externalHeldTrack_[ch][a] = -1;
+        }
+    }
+    else if (ch == 0 && (type == 0x90 || type == 0x80)) keyEvent(a, type == 0x90 && b > 0, b);
     else if (ch == 1 && (type == 0x90 || type == 0x80)) button(a, type == 0x90 && b > 0);
     else if (ch == 0 && type == 0xb0) {
         if (a >= 16 && a < 23) encoder(a - 16, b - 64);
