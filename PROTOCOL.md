@@ -10,6 +10,10 @@
 | Battery | ch1 CC 24, adc>>3, every 2 s |
 Velocity is fixed (100; chords 85). Failed sends (queue full) are retried; state only advances on success.
 
+## External MIDI keyboard through FM-1
+
+With firmware that supports MIDI Thru (for example FM1 Open V14), connect the keyboard to the FM-1 TRS MIDI IN and set **7/8 MIDI ROUTING → THRU IN = DIN** and **THRU OUT = USB**. Set the external keyboard to transmit on **MIDI channel 1**: the Android app maps channel 1 notes to the active sampler track; channel 2 is reserved for FM-1 panel-button commands. The Android app already receives MIDI from the FM-1 USB MIDI output; incoming keyboard note velocity is passed to the sampler voice instead of being replaced with a fixed velocity.
+
 ## Scales (firmware)
 Tables CHROM MIX MAJ MIN HMIN PHRYG MIN+ plus OFF (plain chromatic keyboard from F3). Key index k (0..26 from the left) -> degree k of the
 scale: note = 60 + root + 12*octave + 12*(k / n) + step[k % n]. KEY mode sends one note, CHORD mode the triad k, k+2, k+4.
