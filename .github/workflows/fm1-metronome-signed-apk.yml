@@ -1,17 +1,6 @@
 name: Build FM1 Sampler 0.42.9 external MIDI keyboard signed stable APK
 
 on:
-  push:
-    branches: [feature/16-looper-metronome-monitor]
-    paths:
-      - 'android/app/build.gradle'
-      - 'android/app/src/main/java/**'
-      - 'android/app/src/main/cpp/**'
-      - 'android/app/src/test/java/**'
-      - 'engine/**'
-      - 'firmware/app/ctrl.c'
-      - 'firmware/hosttest/ctrl_host.c'
-      - '.github/workflows/fm1-metronome-signed-apk.yml'
   workflow_dispatch:
 
 permissions:
@@ -138,27 +127,3 @@ jobs:
           name: FM1-Sampler-0.42.9-Signed-Stable
           path: dist/FM1-Sampler-0.42.9-signed.apk
           if-no-files-found: error
-      - name: Publish stable GitHub Release
-        uses: softprops/action-gh-release@v3.0.4
-        with:
-          tag_name: v0.42.9
-          target_commitish: ${{ github.sha }}
-          name: FM1 Sampler 0.42.9 — External MIDI Keyboard
-          body: |
-            ## FM1 Sampler 0.42.9 — External MIDI Keyboard
-
-            - Adds external MIDI keyboard input through the M-VAVE FM1 USB MIDI connection.
-            - Uses MIDI channel 16 for the external keyboard, separate from the FM1 built-in keyboard (channel 1) and panel controls (channel 2).
-            - Preserves incoming note velocity.
-            - Keeps Note Off assigned to the track that received Note On, even if the selected track changes.
-            - Releases held external notes when the USB MIDI device disconnects.
-
-            **Setup:** On compatible FM1 Open V14 firmware, set 7/8 MIDI ROUTING → THRU IN = DIN and THRU OUT = USB. Set the external keyboard to MIDI channel 16.
-
-            **Update safety:** This APK is signed only after the workflow verifies the permanent signing certificate SHA-256 and confirms the package ID and increasing version code.
-          previous_tag: v0.42.8
-          generate_release_notes: true
-          prerelease: false
-          make_latest: true
-          files: dist/FM1-Sampler-0.42.9-signed.apk
-          fail_on_unmatched_files: true
