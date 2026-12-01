@@ -238,7 +238,7 @@ public:
     static bool inScale(int scale, int pitchClass);   // pitch class relative to the root: does it belong to the scale (OFF: only the root)
     static const char* noteName(int r);
     void playNote(int note, bool down, int velocity = 100);
-    void keyEvent(int rawNote, bool down, int velocity = 100); // MIDI channel 1 keyboard input; velocity is preserved
+    void keyEvent(int rawNote, bool down, int velocity = 100); // FM-1 keyboard input; velocity is preserved
     bool linkSeen() const { return linkSeen_; }
     // Read-only live MIDI monitor. The physical FM-1 buttons are not
     // emulated by the phone; this only reports what actually arrived.
