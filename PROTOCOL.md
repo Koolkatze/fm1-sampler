@@ -8,7 +8,7 @@
 | Encoders 0..6 | ch1 CC 16+i, relative: 64 + delta (-63..+63). Not forwarded while SCL is held |
 | Knob (10-bit) | ch1 CC 7 (MSB = adc>>3) then CC 39 ((adc&7)<<4) |
 | Battery | ch1 CC 24, adc>>3, every 2 s |
-Velocity is fixed (100; chords 85). Failed sends (queue full) are retried; state only advances on success.
+The FM-1's built-in keyboard sends fixed velocity (100; chords 85). External MIDI keyboard Note On velocity is preserved by the Android sampler. Failed sends (queue full) are retried; state only advances on success.
 
 ## External MIDI keyboard through FM-1
 
