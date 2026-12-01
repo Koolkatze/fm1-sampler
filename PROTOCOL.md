@@ -12,7 +12,7 @@ The FM-1's built-in keyboard sends fixed velocity (100; chords 85). External MID
 
 ## External MIDI keyboard through FM-1
 
-With firmware that supports MIDI Thru (for example FM1 Open V14), connect the keyboard to the FM-1 TRS MIDI IN and set **7/8 MIDI ROUTING → THRU IN = DIN** and **THRU OUT = USB**. Set the external keyboard to transmit on **MIDI channel 1**: the Android app maps channel 1 notes to the active sampler track; channel 2 is reserved for FM-1 panel-button commands. The Android app already receives MIDI from the FM-1 USB MIDI output; incoming keyboard note velocity is passed to the sampler voice instead of being replaced with a fixed velocity.
+With firmware that supports MIDI Thru (for example FM1 Open V14), connect the keyboard to the FM-1 TRS MIDI IN and set **7/8 MIDI ROUTING → THRU IN = DIN** and **THRU OUT = USB**. Set the external keyboard to transmit on **MIDI channel 16**. This keeps it separate from the FM-1's own keyboard (channel 1) and panel buttons (channel 2). The Android app routes channel 16 Note On/Off directly to the currently selected sampler track, preserving velocity and keeping note ownership tied to the track that received Note On. On USB disconnect, any held external notes are released.
 
 ## Scales (firmware)
 Tables CHROM MIX MAJ MIN HMIN PHRYG MIN+ plus OFF (plain chromatic keyboard from F3). Key index k (0..26 from the left) -> degree k of the
