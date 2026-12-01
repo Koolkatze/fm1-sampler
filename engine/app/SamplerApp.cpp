@@ -1770,7 +1770,8 @@ void SamplerApp::tick(uint32_t now) {
                    (uint8_t)std::clamp(st_.metroBeats, 1, 64),
                    (uint8_t)std::clamp((int)std::lround(st_.metroSwing * 100), 0, 100),
                    (uint8_t)std::clamp((int)std::lround(st_.metroVolume * 100), 0, 100),
-                   (uint8_t)(!st_.playing ? 5 : std::clamp(st_.metroMode, 0, 5)),
+                   // STOP disables the click, not the USB music DAC. Mode 5 is private MON silence.
+                   (uint8_t)(!st_.playing ? (st_.metroMode >= 3 ? 5 : 2) : std::clamp(st_.metroMode, 0, 5)),
                    (uint8_t)beat, (uint8_t)(frac >> 7), (uint8_t)(frac & 127),
                    (uint8_t)(st_.metroRecording ? 1 : 0)}, true, 1100);
     }
