@@ -153,10 +153,12 @@ public class Backend {
         usbAudioId = findUsbAudio();
         outputDeviceId = desiredAudioOutput(usbAudioId);
         boolean monitored = Native.metronomeMonitor(engine);
-        int r = Native.startAudio(engine, outputDeviceId, monitored);
+        int r = Native.startAudio(engine, outputDeviceId, monitored || usbAudioId != 0);
         audioStarted = r == 0;
         if (monitored && !audioStarted)
             Native.say(engine, "PHONE SPEAKER UNAVAILABLE - MONITOR AUDIO STOPPED");
+        if (!monitored && usbAudioId != 0 && !audioStarted)
+            Native.say(engine, "FM1 USB AUDIO UNAVAILABLE - CHECK USB AUDIO ROUTE");
         Log.i(TAG, "audio start " + r + " device " + outputDeviceId +
               " (USB " + usbAudioId + ", monitor " + Native.metronomeMonitor(engine) + ")");
     }
