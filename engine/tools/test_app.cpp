@@ -40,6 +40,25 @@ int main() {
     run(2.5);
     CHECK(app.hasSample(0) && app.hasSample(1) && app.hasSample(2) && app.hasSample(3), "four default tracks load (%s, %s, %s, %s)", app.sampleLabel(0).c_str(), app.sampleLabel(1).c_str(), app.sampleLabel(2).c_str(), app.sampleLabel(3).c_str());
     CHECK(!app.hasSample(4), "track 5 is empty");
+    { // All three live input paths must produce PCM with transport stopped.
+        app.gotoPage(SamplerApp::P_HOME);
+        app.selectTrack(0);
+        app.setAlgo(0);
+        app.setVolume(0, .8f);
+        s.play(false);
+        s.setMetronome(4, 0.f, 0.f, 5);
+        run(.3);
+        for (int channel : {0, 15}) {
+            uint8_t down[] = {(uint8_t)(0x90 | channel), 60, 100};
+            uint8_t up[] = {(uint8_t)(0x80 | channel), 60, 0};
+            size_t start = all.size();
+            app.onMidi(down, 3); run(.2);
+            CHECK(rmsFrom(start) > .0001, "live MIDI channel %d renders audible PCM without PLAY", channel + 1);
+            app.onMidi(up, 3); run(.5);
+        }
+        CHECK(play(60, .2) > .0001, "virtual piano renders audible PCM without PLAY");
+    }
+
     // Independent 8-lane drum/bass step sequencer: keyboard mapping, 64/4
     // upper bound, tempo and no changes to existing looper assignments.
     {
