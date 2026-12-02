@@ -99,6 +99,7 @@ struct Session::Impl {
         // sound shaping
         int samplerMode = Sampler::MELODIC;
         float attack = .01f, decay = .3f, sustain = .8f, release = .3f, root = 60.f;
+        float liveBend = 0.f, liveMod = 0.f, liveModPhase = 0.f;
         Arp arp; bool arpOn = false;
         Lowpass filt; bool filtOn = false;
         Session::Lfo lfo; float lfoPhase = 0, lfoSH = 0, lfoVal = 0;
@@ -1163,7 +1164,8 @@ struct Session::Impl {
             if (t.arpOn) t.arp.run(n, bpm * pitchedTempo * tempoCorrection, sr, evs);
             std::stable_sort(evs.begin(), evs.end(), [](const Arp::Ev& a, const Arp::Ev& b) { return a.offset < b.offset; });
             if (t.sampler) {
-                t.sampler->setBend(bend + seqPitchSemis + seqPitchCents / 100.f
+                t.liveModPhase = std::fmod(t.liveModPhase + 5.f * n / sr, 1.f);
+                t.sampler->setBend(bend + t.liveBend + t.liveMod * std::sin(2.f * kPi * t.liveModPhase) + seqPitchSemis + seqPitchCents / 100.f
                     + 12.f * std::log2(std::max(.25f, pitchedTempo)));
                 int cur = 0;
                 for (auto& e : evs) {
@@ -1445,6 +1447,8 @@ void Session::play(bool on) {
         }
     });
 }
+void Session::setLiveBend(int t, float v) { if (t >= 0 && t < kTracks) d->post([=] { d->tracks[t]->liveBend = v; }); }
+void Session::setLiveMod(int t, float v) { if (t >= 0 && t < kTracks) d->post([=] { d->tracks[t]->liveMod = v; }); }
 void Session::noteOn(int t, int note, int vel) { if (t >= 0 && t < kTracks) d->post([=] { d->liveNote(t, note, std::max(1, vel)); }); }
 void Session::noteOff(int t, int note) { if (t >= 0 && t < kTracks) d->post([=] { d->liveNote(t, note, 0); }); }
 
