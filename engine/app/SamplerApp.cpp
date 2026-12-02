@@ -574,15 +574,15 @@ SamplerApp::Knobs SamplerApp::knobs(Page p) {
         }
         break;
     case P_FX_INSERT:
-        k[0] = cont("DRIVE", &x.midiDrive, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,12,ts_[t].midiDrive);});
-        k[1] = cont("WOW / FLUTTER", &x.midiWow, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,13,ts_[t].midiWow);});
-        k[2] = cont("CHORUS", &x.midiChorus, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,93,ts_[t].midiChorus);});
-        k[3] = cont("PHASER", &x.midiPhaser, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,95,ts_[t].midiPhaser);});
+        k[0] = cont("DRIVE", &midiFx_[t].midiDrive, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,12,midiFx_[t].midiDrive);});
+        k[1] = cont("WOW / FLUTTER", &midiFx_[t].midiWow, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,13,midiFx_[t].midiWow);});
+        k[2] = cont("CHORUS", &midiFx_[t].midiChorus, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,93,midiFx_[t].midiChorus);});
+        k[3] = cont("PHASER", &midiFx_[t].midiPhaser, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,95,midiFx_[t].midiPhaser);});
         break;
     case P_FX_FILTER:
-        k[0] = cont("CUTOFF", &x.midiCutoff, [](float v){return fmt("%.0f HZ",30.f*std::pow(600.f,v));}, [=]{s_.setMidiControl(t,74,ts_[t].midiCutoff);});
-        k[1] = cont("RESONANCE", &x.midiResonance, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,71,ts_[t].midiResonance);});
-        k[2] = cont("EXPRESSION", &x.midiExpression, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,11,ts_[t].midiExpression);});
+        k[0] = cont("CUTOFF", &midiFx_[t].midiCutoff, [](float v){return fmt("%.0f HZ",30.f*std::pow(600.f,v));}, [=]{s_.setMidiControl(t,74,midiFx_[t].midiCutoff);});
+        k[1] = cont("RESONANCE", &midiFx_[t].midiResonance, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,71,midiFx_[t].midiResonance);});
+        k[2] = cont("EXPRESSION", &midiFx_[t].midiExpression, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,11,midiFx_[t].midiExpression);});
         break;
     case P_FX:   // two global send effects; the sends are per track (the selected one), size and time are global
         k[0] = cont("REVERB SEND", &x.sendR, [](float v) { return pct(v); }, [=] { applyMix(t); });
@@ -1627,13 +1627,13 @@ void SamplerApp::onMidi(const uint8_t* m, size_t n) {
         case 1: s_.setLiveMod(track_, v); if (!b) for (int t = 0; t < kTracks; ++t) s_.setLiveMod(t, 0.f); break;
         case 7: setVolume(track_, v); break;
         case 10: setPan01(track_, v); break;
-        case 11: x.midiExpression=v; s_.setMidiControl(track_,a,v); break;
-        case 12: x.midiDrive=v; s_.setMidiControl(track_,a,v); break;
-        case 13: x.midiWow=v; s_.setMidiControl(track_,a,v); break;
-        case 71: x.midiResonance=v; s_.setMidiControl(track_,a,v); break;
-        case 74: x.midiCutoff=v; s_.setMidiControl(track_,a,v); break;
-        case 93: x.midiChorus=v; s_.setMidiControl(track_,a,v); break;
-        case 95: x.midiPhaser=v; s_.setMidiControl(track_,a,v); break;
+        case 11: midiFx_[track_].midiExpression=v; s_.setMidiControl(track_,a,v); break;
+        case 12: midiFx_[track_].midiDrive=v; s_.setMidiControl(track_,a,v); break;
+        case 13: midiFx_[track_].midiWow=v; s_.setMidiControl(track_,a,v); break;
+        case 71: midiFx_[track_].midiResonance=v; s_.setMidiControl(track_,a,v); break;
+        case 74: midiFx_[track_].midiCutoff=v; s_.setMidiControl(track_,a,v); break;
+        case 93: midiFx_[track_].midiChorus=v; s_.setMidiControl(track_,a,v); break;
+        case 95: midiFx_[track_].midiPhaser=v; s_.setMidiControl(track_,a,v); break;
         case 73: x.a = v; applyEnv(track_); break;
         case 75: x.d = v; applyEnv(track_); break;
         case 70: x.s = v; applyEnv(track_); break;
