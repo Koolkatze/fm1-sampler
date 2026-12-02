@@ -326,7 +326,7 @@ void fm1_app_midi_received(unsigned source, const uint8_t *m, size_t n)
      * when the device's stored Thru preferences are disabled. Preserve the
      * original channel and velocity; merge with configured Thru below. */
     unsigned sampler_usb = (source == FM1_MIDI_DIN && m[0] >= 0x80 && m[0] < 0xf0 &&
-        n == size(m[0]) && m[1] < 128 && (n == 2 || m[2] < 128) ? (1U << FM1_MIDI_USB) : 0;
+        n == size(m[0]) && m[1] < 128 && (n == 2 || m[2] < 128)) ? (1U << FM1_MIDI_USB) : 0;
     if (m[0] == 0xff) enqueue(2, 0, (config.flags | config.thru) & 7U, 0xff, 0, 0);
     if (sampler_usb || (((config.thru >> 3) & 3U) == source && m[0] != 0xff && (m[0] < 0xf0 || clock))) {
         unsigned configured = ((config.thru >> 3) & 3U) == source ? config.thru & 7U : 0;
