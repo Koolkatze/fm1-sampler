@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -33,20 +34,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p _site
-          # This verified Release is produced from the FM1 Sampler firmware
-          # sources and embeds the compiled USB-only firmware package.
-          # Never silently deploy the older firmware/FM1-Sampler-Workbench.html.
-          for attempt in $(seq 1 60); do
-            if gh release view 'vFM1-Sampler-DIN-USB-preview.2' --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq 'FM1-Sampler-Workbench-DIN-USB.html'; then break; fi
-            sleep 30
-          done
-          gh release download 'vFM1-Sampler-DIN-USB-preview.2' \
-            --repo "$GITHUB_REPOSITORY" \
-            --pattern 'FM1-Sampler-Workbench-DIN-USB.html' --dir _site
+          # Pin the validated Preview 3 build artifact, independently of Release publication.
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15641819184/zip" > /tmp/fm1-preview3.zip
+          printf '%s  %s\n' '3a9854033aea6aa4981b7c43d402fdfdd47542f938b22d51cd347d397a41087b' /tmp/fm1-preview3.zip | sha256sum --check
+          unzip -p /tmp/fm1-preview3.zip FM1-Sampler-Workbench-DIN-USB.html > _site/FM1-Sampler-Workbench-DIN-USB.html
           cd _site
-          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/vFM1-Sampler-DIN-USB-preview.2" --jq '.assets[] | select(.name == "FM1-Sampler-Workbench-DIN-USB.html") | .digest')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          printf '%s  %s\n' "${digest#sha256:}" FM1-Sampler-Workbench-DIN-USB.html | sha256sum --check --status
           test -s FM1-Sampler-Workbench-DIN-USB.html
           grep -qi '<!doctype html>' FM1-Sampler-Workbench-DIN-USB.html
           grep -q 'FM1_PACKAGE' FM1-Sampler-Workbench-DIN-USB.html
@@ -54,7 +46,7 @@ jobs:
       - name: Stage HTTPS Pages entry point
         run: |
           set -euo pipefail
-          cp docs/pages-index.html _site/index.html
+          sed -e 's/Automatic external DIN MIDI notes, Pitch Bend and Control Change to USB forwarding/Automatic external DIN channel voice messages to USB forwarding (including Program Change and aftertouch)/g' -e 's/Embedded firmware release: vFM1-Sampler-DIN-USB-preview.2/Embedded firmware build: vFM1-Sampler-DIN-USB-preview.3/g' -e 's@https://github.com/Koolkatze/fm1-sampler/releases/tag/vFM1-Sampler-DIN-USB-preview.2@https://github.com/Koolkatze/fm1-sampler/actions/runs/46949476437/artifacts/15641819184@g' -e 's/USB MIDI firmware release/Verified firmware build ZIP/g' docs/pages-index.html > _site/index.html
           touch _site/.nojekyll
       - name: Configure Pages
         uses: actions/configure-pages@v5
