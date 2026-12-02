@@ -10,6 +10,7 @@ on:
       - 'android/app/src/test/java/**'
       - 'engine/**'
       - '.github/workflows/publish-fm1-metronome-preview.yml'
+      - 'firmware/app/midi_router.c'
       - 'firmware/app/ctrl.c'
       - 'firmware/hosttest/ctrl_host.c'
   workflow_dispatch:
