@@ -16,8 +16,8 @@ void syncColors() { kBg = theme::BG; kPaper = theme::TEXT; kOrange = theme::ACCE
 namespace {
 float clamp01(float v) { return std::min(1.f, std::max(0.f, v)); }
 std::string num(const char* f, double v) { char b[48]; snprintf(b, sizeof b, f, v); return b; }
-const SamplerApp::Page kTabs[] = {SamplerApp::P_HOME, SamplerApp::P_FX, SamplerApp::P_ENV, SamplerApp::P_LFO, SamplerApp::P_ARP, SamplerApp::P_SEQ, SamplerApp::P_MIX, SamplerApp::P_KEY, SamplerApp::P_SAVE, SamplerApp::P_LEN, SamplerApp::P_CUE};
-const char* kTabName[] = {"SAMPLE", "FX", "ENV", "LFO", "ARP", "TAPE", "MIX", "KEY", "LOOP", "LEN", "REPEAT"};
+const SamplerApp::Page kTabs[] = {SamplerApp::P_HOME, SamplerApp::P_FX, SamplerApp::P_ENV, SamplerApp::P_LFO, SamplerApp::P_ARP, SamplerApp::P_SEQ, SamplerApp::P_MIX, SamplerApp::P_KEY, SamplerApp::P_SAVE, SamplerApp::P_LEN, SamplerApp::P_CUE, SamplerApp::P_FX_INSERT, SamplerApp::P_FX_FILTER};
+const char* kTabName[] = {"SAMPLE", "FX", "ENV", "LFO", "ARP", "TAPE", "MIX", "KEY", "LOOP", "LEN", "REPEAT", "INSERT", "FILTER"};
 }  // namespace
 
 SamplerUI::SamplerUI(SamplerApp& app) : app_(app) {
@@ -803,8 +803,8 @@ void SamplerUI::deck(Rect r) {
             });
         }
     } else {
-        for (int i = 0; i < 11; ++i) { // all original sample pages still accessible
-            Rect nr{zr - (11 - i) * 19.f, py - 14, 19, 28};
+        for (int i = 0; i < 13; ++i) { // all sample and effect pages accessible
+            Rect nr{zr - (13 - i) * 19.f, py - 14, 19, 28};
             rrect({nr.x + 2, py - 2, 15, 4}, 0, kTabs[i] == app_.page() ? kOrange : kLine);
             tap(nr, [this, i] { app_.gotoPage(kTabs[i]); });
         }
@@ -1104,7 +1104,7 @@ void SamplerUI::pagePanel(Rect r) {
                    }, 9.5f);
         }
     } else {
-        for (int i = 0; i < 11; i++) {
+        for (int i = 0; i < 13; i++) {
             Rect c{r.x + (i % 5) * (tw + 4), r.y + (i / 5) * 32, tw, 28};
             button(c, kTabName[i], app_.page() == kTabs[i], [this, i] { app_.gotoPage(kTabs[i]); }, 9.5f);
         }
