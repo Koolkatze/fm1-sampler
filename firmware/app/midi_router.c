@@ -322,12 +322,11 @@ void fm1_app_midi_received(unsigned source, const uint8_t *m, size_t n)
     unsigned clock = m[0] == 0xf8 || m[0] == 0xfa || m[0] == 0xfb || m[0] == 0xfc || m[0] == 0xf2;
     if (clock && !groove_midi_clock_accept(source, m[0])) return;
     (void)fm1_midi_post(m, n);
-    /* Sampler controller: forward external DIN notes to the USB host even
+    /* Sampler controller: forward external DIN channel messages to the USB host even
      * when the device's stored Thru preferences are disabled. Preserve the
      * original channel and velocity; merge with configured Thru below. */
-    unsigned sampler_usb = (source == FM1_MIDI_DIN && n == 3 &&
-        ((m[0] & 0xf0U) == 0x80U || (m[0] & 0xf0U) == 0x90U || (m[0] & 0xf0U) == 0xb0U || (m[0] & 0xf0U) == 0xe0U) &&
-        m[1] < 128 && m[2] < 128) ? (1U << FM1_MIDI_USB) : 0;
+    unsigned sampler_usb = (source == FM1_MIDI_DIN && m[0] >= 0x80 && m[0] < 0xf0 &&
+        n == size(m[0]) && m[1] < 128 && (n == 2 || m[2] < 128) ? (1U << FM1_MIDI_USB) : 0;
     if (m[0] == 0xff) enqueue(2, 0, (config.flags | config.thru) & 7U, 0xff, 0, 0);
     if (sampler_usb || (((config.thru >> 3) & 3U) == source && m[0] != 0xff && (m[0] < 0xf0 || clock))) {
         unsigned configured = ((config.thru >> 3) & 3U) == source ? config.thru & 7U : 0;
