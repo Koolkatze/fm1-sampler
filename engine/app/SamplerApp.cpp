@@ -19,7 +19,7 @@ void setPalette(bool light) {
     if (light) { BLACK = rgb(241, 239, 233); PAPER = rgb(17, 17, 17); DIM = rgb(154, 150, 140); BAR = rgb(214, 211, 201); ACCENT = rgb(255, 90, 10); }
     else { BLACK = rgb(0, 0, 0); PAPER = rgb(255, 255, 255); DIM = rgb(106, 106, 106); BAR = rgb(42, 42, 42); ACCENT = rgb(255, 106, 31); }
 }
-const char* kPage[] = {"SAMPLE", "FX", "ENVELOPE", "LFO", "ARP", "TAPE", "MIXER", "KEY", "LOOP", "LENGTH", "NOTE REPEAT", "SEQUENCER", "TEMPO / PITCH", "METRO TEMPO", "METRO SETTINGS", "CORRECT TEMPO"};
+const char* kPage[] = {"SAMPLE", "FX", "ENVELOPE", "LFO", "ARP", "TAPE", "MIXER", "KEY", "LOOP", "LENGTH", "NOTE REPEAT", "SEQUENCER", "TEMPO / PITCH", "METRO TEMPO", "METRO SETTINGS", "CORRECT TEMPO", "INSERT FX", "FILTER / EXPRESSION"};
 const char* kAlgo[] = {"MELODIC", "ONE-SHOT", "LOOPED", "KIT/SLICE", "GRANULAR", "PAULSTRETCH"};
 const char* kScaleName[] = {"CHROM", "MIX", "MAJ", "MIN", "HMIN", "PHRYG", "MIN+", "OFF"};
 const char* kNote[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -572,6 +572,17 @@ SamplerApp::Knobs SamplerApp::knobs(Page p) {
             k[2] = cont("SPEED", &x.speed, [](float v) { return fmt("%.2fX", speedOf(v)); }, [=] { applyHome(t); }, 0.01f, true);
             k[3] = cont("PITCH", &x.pitch, [](float v) { return fmt("%+.0f ST", std::round((v - 0.5f) * 48.f)); }, [=] { applyHome(t); }, 1.f / 48.f, true);
         }
+        break;
+    case P_FX_INSERT:
+        k[0] = cont("DRIVE", &x.midiDrive, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,12,ts_[t].midiDrive);});
+        k[1] = cont("WOW / FLUTTER", &x.midiWow, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,13,ts_[t].midiWow);});
+        k[2] = cont("CHORUS", &x.midiChorus, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,93,ts_[t].midiChorus);});
+        k[3] = cont("PHASER", &x.midiPhaser, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,95,ts_[t].midiPhaser);});
+        break;
+    case P_FX_FILTER:
+        k[0] = cont("CUTOFF", &x.midiCutoff, [](float v){return fmt("%.0f HZ",30.f*std::pow(600.f,v));}, [=]{s_.setMidiControl(t,74,ts_[t].midiCutoff);});
+        k[1] = cont("RESONANCE", &x.midiResonance, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,71,ts_[t].midiResonance);});
+        k[2] = cont("EXPRESSION", &x.midiExpression, [](float v){return pct(v);}, [=]{s_.setMidiControl(t,11,ts_[t].midiExpression);});
         break;
     case P_FX:   // two global send effects; the sends are per track (the selected one), size and time are global
         k[0] = cont("REVERB SEND", &x.sendR, [](float v) { return pct(v); }, [=] { applyMix(t); });
@@ -1616,7 +1627,13 @@ void SamplerApp::onMidi(const uint8_t* m, size_t n) {
         case 1: s_.setLiveMod(track_, v); if (!b) for (int t = 0; t < kTracks; ++t) s_.setLiveMod(t, 0.f); break;
         case 7: setVolume(track_, v); break;
         case 10: setPan01(track_, v); break;
-        case 11: case 12: case 13: case 71: case 74: case 93: case 95: s_.setMidiControl(track_, a, v); break;
+        case 11: x.midiExpression=v; s_.setMidiControl(track_,a,v); break;
+        case 12: x.midiDrive=v; s_.setMidiControl(track_,a,v); break;
+        case 13: x.midiWow=v; s_.setMidiControl(track_,a,v); break;
+        case 71: x.midiResonance=v; s_.setMidiControl(track_,a,v); break;
+        case 74: x.midiCutoff=v; s_.setMidiControl(track_,a,v); break;
+        case 93: x.midiChorus=v; s_.setMidiControl(track_,a,v); break;
+        case 95: x.midiPhaser=v; s_.setMidiControl(track_,a,v); break;
         case 73: x.a = v; applyEnv(track_); break;
         case 75: x.d = v; applyEnv(track_); break;
         case 70: x.s = v; applyEnv(track_); break;
@@ -1725,7 +1742,7 @@ void SamplerApp::button(int b, bool down) {
     if (metroSelected_ && b != HOME && b != SEL) return;
     switch (b) {
     case HOME: goHome(); break;
-    case FX: page_ = P_FX; break;
+    case FX: page_ = page_ == P_FX ? P_FX_INSERT : page_ == P_FX_INSERT ? P_FX_FILTER : P_FX; break;
     case ENV: page_ = P_ENV; break;
     case LFO: page_ = P_LFO; break;
     case ARP: page_ = P_ARP; break;
@@ -1952,7 +1969,7 @@ void SamplerApp::heal() {   // a lost frame leaves a hole nothing would redraw: 
 void SamplerApp::leds() {
     uint64_t m = 0;
     const bool blinkFast = (nowMs_ / 250) & 1, blinkSlow = (nowMs_ / 500) & 1;
-    static const int pageBtn[] = {HOME, FX, ENV, LFO, ARP, SEQ, EDIT, GLO, SAVE, SEL, SEQ, SEQ, SEQ, SEL, SEL};
+    static const int pageBtn[] = {HOME, FX, ENV, LFO, ARP, SEQ, EDIT, GLO, SAVE, SEL, SEQ, SEQ, SEQ, SEL, SEL, SEL, FX, FX};
     m |= 1ull << pageBtn[std::max(0, std::min((int)page_, (int)kPages - 1))];
     if (sequencerMode_) {
         static constexpr int whites[] = {53,55,57,59,60,62,64,65,67,69,71,72,74,76,77,79};
