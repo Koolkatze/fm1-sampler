@@ -131,13 +131,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = 'vFM1-Sampler-DIN-USB-preview.2'
+          $tag = 'vFM1-Sampler-DIN-USB-preview.3'
           @'
           FM1 Sampler firmware + Workbench, built from matching source/SDK.
 
           - FM1-Sampler-DIN-USB.fwsc is a newly built firmware package, not a renamed older image.
           - FM1-Sampler-Workbench-DIN-USB.html embeds exactly this package and its verified update loader.
-          - External DIN Note On/Off, Control Change and Pitch Bend automatically forwarded to USB with original channel and data.
+          - All valid DIN channel voice messages forwarded to USB, including Program Change and aftertouch; hardware verification pending.
           - Physical OCT−, OCT+ and PLAY/STOP emit independent MIDI Note On/Off over USB.
           - K1 emits relative CC for NOTE REPEAT.
           - The host firmware tests, cross-compiled native firmware checks, package layout and Web package checks passed.
