@@ -1600,9 +1600,18 @@ void SamplerApp::onMidiDisconnected() {
 
 // ---- input ----
 void SamplerApp::onMidi(const uint8_t* m, size_t n) {
-    if (n < 3) return;
+    if (!m || n < 2 || m[0] < 0x80 || m[0] >= 0xf0) return;
+    const int type = m[0] & 0xf0, ch = m[0] & 15;
+    const bool shortMessage = type == 0xc0 || type == 0xd0;
+    if (n < (shortMessage ? 2u : 3u) || m[1] >= 128 || (!shortMessage && m[2] >= 128)) return;
     linkSeen_ = true;
-    const int type = m[0] & 0xf0, ch = m[0] & 15, a = m[1], b = m[2];
+    const int a = m[1], b = shortMessage ? 0 : m[2];
+    if (ch == 15 && type == 0xc0) { loadEntry(a); return; }
+    if (ch == 15 && type == 0xd0) {
+        if (padTrackWritable(track_)) s_.setLiveMod(track_, a / 127.f);
+        if (!a) for (int t = 0; t < kTracks; ++t) s_.setLiveMod(t, 0.f);
+        return;
+    }
     if (type == 0x90 || type == 0x80 || type == 0xb0) {
         ++midiRxMessages_;
         lastMidiChannel_ = ch; lastMidiData_ = a;
