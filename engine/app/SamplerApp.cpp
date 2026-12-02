@@ -1578,6 +1578,7 @@ void SamplerApp::onMidiDisconnected() {
         const int track = externalHeldTrack_[ch][note];
         if (track >= 0) { s_.noteOff(track, note); externalHeldTrack_[ch][note] = -1; }
     }
+    for (int t = 0; t < kTracks; ++t) { s_.setLiveBend(t, 0.f); s_.setLiveMod(t, 0.f); }
     haveDropBase_ = false;
     linkSeen_ = false;
     needClear_ = true;
@@ -1604,7 +1605,29 @@ void SamplerApp::onMidi(const uint8_t* m, size_t n) {
         }
         if (ch == 0 && type == 0xb0 && a == 18) midiControlMask_ |= 8u;
     }
-    if (ch == 15 && (type == 0x90 || type == 0x80)) {
+    if (ch == 15 && type == 0xe0) {
+        if (padTrackWritable(track_)) s_.setLiveBend(track_, ((a | (b << 7)) - 8192) * (2.f / 8192.f));
+        if ((a | (b << 7)) == 8192) for (int t = 0; t < kTracks; ++t) s_.setLiveBend(t, 0.f);
+    } else if (ch == 15 && type == 0xb0) {
+        if (!padTrackWritable(track_)) return;
+        const float v = b / 127.f;
+        auto& x = ts_[track_];
+        switch (a) {
+        case 1: s_.setLiveMod(track_, v); if (!b) for (int t = 0; t < kTracks; ++t) s_.setLiveMod(t, 0.f); break;
+        case 7: setVolume(track_, v); break;
+        case 10: setPan01(track_, v); break;
+        case 73: x.a = v; applyEnv(track_); break;
+        case 75: x.d = v; applyEnv(track_); break;
+        case 70: x.s = v; applyEnv(track_); break;
+        case 72: x.r = v; applyEnv(track_); break;
+        case 76: x.lfoRate = v; applyLfo(track_); break;
+        case 77: x.lfoDepth = v; applyLfo(track_); break;
+        case 91: setSend(track_, 0, v); break;
+        case 94: setSend(track_, 1, v); break;
+        case 120: case 123: for (int note = 0; note < 128; ++note) { int& t = externalHeldTrack_[ch][note]; if (t >= 0) { s_.noteOff(t, note); t = -1; } } break;
+        default: break;
+        }
+    } else if (ch == 15 && (type == 0x90 || type == 0x80)) {
         const bool down = type == 0x90 && b > 0;
         if (down) {
             if (padTrackWritable(track_)) {
