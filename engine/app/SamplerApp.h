@@ -22,7 +22,7 @@ public:
     using Send = std::function<void(const uint8_t*, size_t)>;
     static constexpr int kTracks = Session::kTracks;
     enum Button { OCT_DOWN, OCT_UP, FX, SEL, ENV, LFO, EDIT, GLO, HOME, SAVE, ARP, SEQ, PLAY, REC, STOP };  // STOP=14 is an optional external MIDI/software transport; native FM-1 has PLAY
-    enum Page { P_HOME, P_FX, P_ENV, P_LFO, P_ARP, P_SEQ, P_MIX, P_KEY, P_SAVE, P_LEN, P_CUE, P_STEP, P_TEMPO, P_METRO_TEMPO, P_METRO_SETTINGS, P_METRO_CORRECT, kPages };
+    enum Page { P_HOME, P_FX, P_ENV, P_LFO, P_ARP, P_SEQ, P_MIX, P_KEY, P_SAVE, P_LEN, P_CUE, P_STEP, P_TEMPO, P_METRO_TEMPO, P_METRO_SETTINGS, P_METRO_CORRECT, P_FX_INSERT, P_FX_FILTER, kPages };
     struct Knob {
         std::string name, value;
         float norm = 0;
@@ -223,6 +223,7 @@ public:
         float kitThr = 0.22f, grains = 0.55f, scatter = 1.f, paulStretch = 0.4f, paulWidth = 0.5f;   // K3 / K4 of the sample page in KIT / GRAIN / PAUL mode
         int arpRate = 0, arpPatt = 0, arpOct = 0; float arpLen = 0.7f;
         
+        float midiDrive=0.f, midiWow=0.f, midiChorus=0.f, midiPhaser=0.f, midiCutoff=1.f, midiResonance=0.f, midiExpression=1.f;
         float vol = 0.8f, pan = 0.5f, sendR = 0.3f, sendD = 0.2f;
         int scSrc = 0; float scThr = 0.5f, scRatio = 0.4f;   // sidechain: source (0 off, 1..8 = track), threshold and ratio knobs
         int entry = -1;
