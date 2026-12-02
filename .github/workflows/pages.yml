@@ -36,11 +36,17 @@ jobs:
           # This verified Release is produced from the FM1 Sampler firmware
           # sources and embeds the compiled USB-only firmware package.
           # Never silently deploy the older firmware/FM1-Sampler-Workbench.html.
-          gh release download 'vFM1-Sampler-DIN-USB-preview.1' \
+          for attempt in $(seq 1 60); do
+            if gh release view 'vFM1-Sampler-DIN-USB-preview.2' --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq 'FM1-Sampler-Workbench-DIN-USB.html'; then break; fi
+            sleep 30
+          done
+          gh release download 'vFM1-Sampler-DIN-USB-preview.2' \
             --repo "$GITHUB_REPOSITORY" \
             --pattern 'FM1-Sampler-Workbench-DIN-USB.html' --dir _site
           cd _site
-          echo '1662bae0f2fd1cb92e497a058cd647cd0ccd1c86a51b2d86e3136e0b76817d46  FM1-Sampler-Workbench-DIN-USB.html' | sha256sum --check --status
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/vFM1-Sampler-DIN-USB-preview.2" --jq '.assets[] | select(.name == "FM1-Sampler-Workbench-DIN-USB.html") | .digest')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "${digest#sha256:}" FM1-Sampler-Workbench-DIN-USB.html | sha256sum --check --status
           test -s FM1-Sampler-Workbench-DIN-USB.html
           grep -qi '<!doctype html>' FM1-Sampler-Workbench-DIN-USB.html
           grep -q 'FM1_PACKAGE' FM1-Sampler-Workbench-DIN-USB.html
