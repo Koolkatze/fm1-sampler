@@ -100,6 +100,11 @@ struct Session::Impl {
         int samplerMode = Sampler::MELODIC;
         float attack = .01f, decay = .3f, sustain = .8f, release = .3f, root = 60.f;
         float liveBend = 0.f, liveMod = 0.f, liveModPhase = 0.f;
+        float expression = 1.f, cutoff = 1.f, resonance = 0.f;
+        float midiLow[2] = {}, midiBand[2] = {};
+        float midiDrive = 0.f, midiWow = 0.f, midiChorus = 0.f, midiPhaser = 0.f;
+        float midiPhase = 0.f, midiDelay[4096] = {}, midiAllpass[2] = {};
+        int midiWrite = 0;
         Arp arp; bool arpOn = false;
         Lowpass filt; bool filtOn = false;
         Session::Lfo lfo; float lfoPhase = 0, lfoSH = 0, lfoVal = 0;
@@ -1254,6 +1259,40 @@ struct Session::Impl {
                     } else t.recPrevOk = false;
                 }
             }
+            // External controller inserts, independent of global tape settings.
+            if (t.cutoff < .999f || t.resonance > .001f || t.midiDrive > 0.f ||
+                t.midiWow > 0.f || t.midiChorus > 0.f || t.midiPhaser > 0.f) {
+                const float hz = 30.f * std::pow(600.f, t.cutoff);
+                const float g = std::tan(kPi * std::min(hz, .42f * sr) / sr);
+                const float k = 2.f - 1.85f * t.resonance;
+                const float a = 1.f / (1.f + g * (g + k));
+                for (int i = 0; i < n; ++i) {
+                    t.midiPhase += .7f / sr; if (t.midiPhase >= 1.f) t.midiPhase -= 1.f;
+                    const float wave = std::sin(2.f * kPi * t.midiPhase);
+                    for (int ch = 0; ch < 2; ++ch) {
+                        float x = bus[2*i+ch];
+                        if (t.midiDrive > 0.f) { const float d = 1.f + 8.f*t.midiDrive; x = std::tanh(x*d)/std::tanh(d); }
+                        if (t.cutoff < .999f || t.resonance > .001f) {
+                            const float v = a*(t.midiBand[ch]+g*(x-t.midiLow[ch]));
+                            const float low = t.midiLow[ch]+g*v;
+                            t.midiBand[ch] = 2.f*v-t.midiBand[ch]; t.midiLow[ch] = 2.f*low-t.midiLow[ch]; x = low;
+                        }
+                        t.midiDelay[2*t.midiWrite+ch] = x;
+                        const float delay = 700.f + 180.f*wave*t.midiChorus + 45.f*wave*t.midiWow;
+                        const float rp = t.midiWrite + 2048.f - delay;
+                        const int j = (int)rp;
+                        const float f = rp-j;
+                        const float wet = t.midiDelay[2*(j%2048)+ch]*(1.f-f)+t.midiDelay[2*((j+1)%2048)+ch]*f;
+                        x += (wet-x)*std::min(1.f,t.midiWow+.5f*t.midiChorus);
+                        const float ap = .6f*wave;
+                        const float y = -ap*x+t.midiAllpass[ch];
+                        t.midiAllpass[ch] = x+ap*y;
+                        x += (y-x)*.5f*t.midiPhaser;
+                        bus[2*i+ch] = x;
+                    }
+                    t.midiWrite = (t.midiWrite+1)%2048;
+                }
+            }
             t.tape.process(bus.data(), n);
             {   // this track's level for the others (peak with a ~120 ms release) ...
                 float bp = 0.f; for (int i = 0; i < n * 2; i++) bp = std::max(bp, std::fabs(bus[(size_t)i]));
@@ -1266,7 +1305,7 @@ struct Session::Impl {
                 if (over > 0.f) scTarget = std::pow(10.f, -over * (1.f - 1.f / t.scRatio) / 20.f);
             }
             const float scFrom = t.scGain; t.scGain += (scTarget - t.scGain) * (scTarget < t.scGain ? 0.7f : 0.08f);
-            const float g = t.vol * lfoGain;
+            const float g = t.vol * lfoGain * t.expression;
             const float ang = (clampf(t.pan + lfoPan, -1.f, 1.f) * 0.5f + 0.5f) * 1.5707963f;
             const float gl = g * std::cos(ang) * 1.4142f, gr = g * std::sin(ang) * 1.4142f;
             float pk = 0.f;
@@ -1447,6 +1486,7 @@ void Session::play(bool on) {
         }
     });
 }
+void Session::setMidiControl(int t, int cc, float v) { if (t >= 0 && t < kTracks) d->post([=] { auto& x = *d->tracks[t]; switch(cc) { case 11: x.expression=v; break; case 12: x.midiDrive=v; break; case 13: x.midiWow=v; break; case 71: x.resonance=v; break; case 74: x.cutoff=v; break; case 93: x.midiChorus=v; break; case 95: x.midiPhaser=v; break; } }); }
 void Session::setLiveBend(int t, float v) { if (t >= 0 && t < kTracks) d->post([=] { d->tracks[t]->liveBend = v; }); }
 void Session::setLiveMod(int t, float v) { if (t >= 0 && t < kTracks) d->post([=] { d->tracks[t]->liveMod = v; }); }
 void Session::noteOn(int t, int note, int vel) { if (t >= 0 && t < kTracks) d->post([=] { d->liveNote(t, note, std::max(1, vel)); }); }
