@@ -1616,6 +1616,7 @@ void SamplerApp::onMidi(const uint8_t* m, size_t n) {
         case 1: s_.setLiveMod(track_, v); if (!b) for (int t = 0; t < kTracks; ++t) s_.setLiveMod(t, 0.f); break;
         case 7: setVolume(track_, v); break;
         case 10: setPan01(track_, v); break;
+        case 11: case 12: case 13: case 71: case 74: case 93: case 95: s_.setMidiControl(track_, a, v); break;
         case 73: x.a = v; applyEnv(track_); break;
         case 75: x.d = v; applyEnv(track_); break;
         case 70: x.s = v; applyEnv(track_); break;
