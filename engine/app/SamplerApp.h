@@ -223,7 +223,6 @@ public:
         float kitThr = 0.22f, grains = 0.55f, scatter = 1.f, paulStretch = 0.4f, paulWidth = 0.5f;   // K3 / K4 of the sample page in KIT / GRAIN / PAUL mode
         int arpRate = 0, arpPatt = 0, arpOct = 0; float arpLen = 0.7f;
         
-        float midiDrive=0.f, midiWow=0.f, midiChorus=0.f, midiPhaser=0.f, midiCutoff=1.f, midiResonance=0.f, midiExpression=1.f;
         float vol = 0.8f, pan = 0.5f, sendR = 0.3f, sendD = 0.2f;
         int scSrc = 0; float scThr = 0.5f, scRatio = 0.4f;   // sidechain: source (0 off, 1..8 = track), threshold and ratio knobs
         int entry = -1;
@@ -288,6 +287,8 @@ private:
     std::deque<uint32_t> tempoTapIntervals_;
     void applyCorrectTempo(float bpm);
     void applyMetronome() { s_.setMetronome(metroBeats_, metroSwing_, metroVolume_, metroMode_); }
+    struct MidiFx { float midiDrive=0.f, midiWow=0.f, midiChorus=0.f, midiPhaser=0.f, midiCutoff=1.f, midiResonance=0.f, midiExpression=1.f; };
+    std::array<MidiFx, kTracks> midiFx_{};
     std::array<TrackState, kTracks> ts_;
     bool sequencerMode_ = false;
     int seqTrack_ = 0, seqPage_ = 0, seqBeats_ = 4, seqEditStep_ = 0;
