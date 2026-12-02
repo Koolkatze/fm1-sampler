@@ -115,6 +115,7 @@ public:
     void setLfo(int track, const Lfo& l);
     void setLiveBend(int track, float semitones);
     void setLiveMod(int track, float depth);
+    void setMidiControl(int track, int cc, float value);
     void setArp(int track, bool on, int rate /*0..11*/, int pattern /*0..4*/, int octaves /*1..4*/, float gate /*0.05..0.95*/);
     void setTape(int track, float sat, float tone, float wobble, float hiss, float mix, float bits);
 
