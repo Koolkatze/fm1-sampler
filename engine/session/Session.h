@@ -113,6 +113,8 @@ public:
     std::vector<float> sliceFractions(int track) const;                        // KIT: slice starts (0..1 of the sample) and the end of the last one
     void setStretch(int track, float speed, float semitones, bool commit);     // commit: the knob rested, (re)build the stretched copy offline
     void setLfo(int track, const Lfo& l);
+    void setLiveBend(int track, float semitones);
+    void setLiveMod(int track, float depth);
     void setArp(int track, bool on, int rate /*0..11*/, int pattern /*0..4*/, int octaves /*1..4*/, float gate /*0.05..0.95*/);
     void setTape(int track, float sat, float tone, float wobble, float hiss, float mix, float bits);
 
