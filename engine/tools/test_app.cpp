@@ -32,6 +32,19 @@ int main() {
     });
     std::vector<float> buf(512), in(512, 0.f), all; uint32_t now = 0;
     auto run = [&](double sec) { for (long i = 0; i < (long)(sec * sr) / 256; i++) { std::fill(buf.begin(), buf.end(), 0.f); s.process(buf.data(), in.data(), 256); std::this_thread::sleep_for(std::chrono::microseconds(200)); all.insert(all.end(), buf.begin(), buf.end()); if (i % 5 == 0) { now += 33; app.tick(now); } } };
+    // The host pumps audio faster than real time. Project I/O and WSOLA
+    // are asynchronous and take actual wall-clock time, particularly now
+    // that short recordings are padded to whole measures. Wait for the
+    // real completion state with a bounded deadline, never just N audio
+    // blocks; all save/load success and data-integrity assertions remain.
+    auto waitProject = [&](int busy) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (app.fullProjectOperation() == busy && std::chrono::steady_clock::now() < deadline) {
+            run(.02);
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        }
+        std::printf("project operation %d -> %d\n", busy, app.fullProjectOperation());
+    };
     auto rmsFrom = [&](size_t from) { double a = 0; size_t n = 0; for (size_t i = from; i < all.size(); i++) { a += all[i] * all[i]; n++; } return n ? std::sqrt(a / n) : 0.0; };
     auto enc = [&](int i, int d) { uint8_t m[3] = {0xb0, (uint8_t)(16 + i), (uint8_t)(64 + d)}; app.onMidi(m, 3); };
     auto btn = [&](int b) { uint8_t m[3] = {0x91, (uint8_t)b, 100}; app.onMidi(m, 3); m[0] = 0x81; app.onMidi(m, 3); };
@@ -1057,7 +1070,7 @@ int main() {
         app.exitSequencer();
         run(.20);
         CHECK(app.saveFullProject(0), "Save Full Project starts asynchronous FMP2 snapshot");
-        for (int spin = 0; spin < 20 && app.fullProjectOperation() == 1; ++spin) run(0.14);
+        waitProject(1);
         CHECK(app.fullProjectOperation() == 2 && app.fullProjectExists(0) &&
               std::filesystem::file_size("/tmp/fm1sampler_t2/project_1.fm1p") > 100000,
               "project slot 1 contains a real self-contained archive with audio");
@@ -1076,7 +1089,7 @@ int main() {
         CHECK(!app.status().track_has_clip[0] && !app.status().track_has_clip[1],
               "the working composition can be emptied independently of saved project");
         CHECK(app.loadFullProject(0), "Load Full Project starts validated background restoration");
-        for (int spin = 0; spin < 35 && app.fullProjectOperation() == 3; ++spin) run(0.12);
+        waitProject(3);
         run(0.65);
         CHECK(app.fullProjectOperation() == 4 &&
               app.status().track_has_clip[0] && app.status().track_has_clip[1],
@@ -1124,11 +1137,11 @@ int main() {
               app.library()[(size_t)app.state(0).entry].label == originalSample0,
               "library refresh keeps the restored source WAV assignment");
         CHECK(app.saveFullProject(3), "a restored project can be saved again into a new independent slot");
-        for (int spin = 0; spin < 25 && app.fullProjectOperation() == 1; ++spin) run(0.12);
+        waitProject(1);
         CHECK(app.fullProjectOperation() == 2 && app.fullProjectExists(3),
               "re-saving after library refresh embeds the correct original WAV, not a stale entry index");
         CHECK(app.loadFullProject(3), "re-saved project reloads from an independent archive");
-        for (int spin = 0; spin < 25 && app.fullProjectOperation() == 3; ++spin) run(0.12);
+        waitProject(3);
         run(0.3);
         CHECK(app.sampleLabel(0) == originalSample0 &&
               app.sampleLabel(1) == originalSample1 &&
@@ -1142,12 +1155,12 @@ int main() {
         CHECK(app.status().songPlaying && app.performanceActive() && app.songMode(),
               "SONG playback is live before snapshot");
         CHECK(app.saveFullProject(1), "save full project while SONG mode is active");
-        for (int spin = 0; spin < 25 && app.fullProjectOperation() == 1; ++spin) run(0.11);
+        waitProject(1);
         CHECK(app.fullProjectOperation() == 2 && app.fullProjectExists(1),
               "second independent slot stores SONG plus original COMPOSE");
         app.exitPerformanceMode(); run(0.2);
         CHECK(app.loadFullProject(1), "reload the second SONG-mode snapshot");
-        for (int spin = 0; spin < 35 && app.fullProjectOperation() == 3; ++spin) run(0.10);
+        waitProject(3);
         run(0.08);
         CHECK(app.fullProjectOperation() == 4 && app.performanceActive() &&
               app.songMode() && app.songOrder() == originalSong,
@@ -1171,16 +1184,16 @@ int main() {
               "clearing LOOP pads also empties this working SONG arrangement");
         CHECK(app.saveFullProject(4),
               "save an independent PROJECT 5 with empty LOOP pads and SONG");
-        for (int spin = 0; spin < 28 && app.fullProjectOperation() == 1; ++spin) run(.12);
+        waitProject(1);
         CHECK(app.fullProjectOperation() == 2 && app.fullProjectExists(4),
               "empty performance project saved with its samples and settings");
         CHECK(app.loadFullProject(0), "switch back to PROJECT 1 with recorded scenes");
-        for (int spin = 0; spin < 35 && app.fullProjectOperation() == 3; ++spin) run(.12);
+        waitProject(3);
         run(.28);
         CHECK((app.status().sceneMask & 5u) == 5u && app.songOrder() == originalSong,
               "PROJECT 1 restores only its own LOOP pads and SONG");
         CHECK(app.loadFullProject(4), "switch to empty PROJECT 5");
-        for (int spin = 0; spin < 35 && app.fullProjectOperation() == 3; ++spin) run(.12);
+        waitProject(3);
         run(.28);
         CHECK(app.status().sceneMask == 0 && app.songOrder().empty() &&
               app.sampleLabel(0) == sampleBeforeEmptyProject,
@@ -1195,7 +1208,7 @@ int main() {
             broken.write(fragment.data(), original.gcount());
         }
         CHECK(app.loadFullProject(2), "corrupt archived slot is detected asynchronously");
-        for (int spin = 0; spin < 25 && app.fullProjectOperation() == 3; ++spin) run(0.10);
+        waitProject(3);
         CHECK(app.fullProjectOperation() == -2 &&
               app.status().track_has_clip[0] && app.status().track_has_clip[1],
               "corrupt/truncated project cannot destroy the active composition");
@@ -1275,7 +1288,7 @@ int main() {
         CHECK(Session::kProjectSlots == 16,
               "FMP2 storage exposes 16 slots with unchanged filenames for older projects");
         CHECK(app.saveFullProject(15), "slot 16 accepts full-project save");
-        for (int spin = 0; spin < 25 && app.fullProjectOperation() == 1; ++spin) run(0.12);
+        waitProject(1);
         CHECK(app.fullProjectOperation() == 2 &&
               std::filesystem::exists("/tmp/fm1sampler_t2/project_16.fm1p"),
               "project_16.fm1p saved; slot 1 remains untouched");
