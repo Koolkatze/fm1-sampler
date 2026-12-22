@@ -132,7 +132,7 @@ struct Session::Impl {
         std::vector<uint64_t> recUndoSeen;
         bool recCompletedBar = false, recHadClip = false, recCommitted = false;
         double recLastPhase = 0.;
-        bool recPrevOk = false; double recPrevCp = 0; float recPrevL = 0, recPrevR = 0;   // tape-speed recording: previous write position and input
+        bool recPrevOk = false; double recPrevCp = 0, recPrevStep = 1.; float recPrevL = 0, recPrevR = 0;   // tape-speed recording: previous write position and input
         std::atomic<float> peak{0.f};
         explicit Track(int sr) : tape(sr) {}
     };
@@ -388,6 +388,8 @@ struct Session::Impl {
         : sr(rate), reverb(rate), delay(rate), offlineRender(offline) {
         for (int i = 0; i < kTracks; i++) tracks.emplace_back(new Track(rate));
         bus.resize(kBlock * 2); tmp.resize(kBlock * 2); wet.resize(kBlock * 2); sendBus[0].resize(kBlock * 2); sendBus[1].resize(kBlock * 2);
+        // The shared tape head is computed once for every audio frame.
+        cpArr.resize(kBlock); rateArr.resize(kBlock);
         for (auto& a : a_lpk) a = 0.f;
         for (auto& r : a_tpk) for (auto& a : r) a = 0.f;
         for (auto& a : a_lfo) a = 0.f;
@@ -1010,10 +1012,18 @@ struct Session::Impl {
         auto& tr = *tracks[(size_t)track];
         if (padEdit >= 0 && !(padWritable & (1u << track))) return;
         if (!tr.clip.unique()) tr.clip = std::make_shared<std::vector<float>>(*tr.clip);
+        if (loopSamples > 0 && tr.clip->size() != (size_t)loopSamples * 2)
+            tr.clip->assign((size_t)loopSamples * 2, 0.f);
         tr.clipRec = true; tr.recWrote = false; tr.recPrevOk = false;
         tr.recUndo.clear();
         tr.recUndoSeen.assign((std::max(0, loopSamples) + 63u) / 64u, 0);
-        tr.recUndo.reserve(std::min<size_t>(std::max(0, loopSamples), sr * 2u));
+        // A provisional half-bar is the largest normally required undo
+        // journal. Reserve it here, before recording starts, rather than
+        // growing storage in the middle of an ordinary overdub block.
+        const double halfBarCells = 30.0 * metroBeats * sr / correctBpm * std::max(1., gridRate());
+        const auto reserve = (size_t)std::min<double>(std::max(0, loopSamples),
+            std::max<double>(sr * 2u, std::ceil(halfBarCells) + kBlock * 8));
+        tr.recUndo.reserve(reserve);
         tr.recCompletedBar = tr.recCommitted = false;
         tr.recHadClip = tr.clipHas; tr.recLastPhase = metroPosition;
         ++flexTicket; a_flexPending = false;
@@ -1274,7 +1284,6 @@ struct Session::Impl {
         } else if (freeRec && loopSrc == 0) {
             freeBuf.resize(freeBase + (size_t)n * 2, 0.f);
         }
-        const int32_t p0 = (int32_t)pos;
         const bool tl = playing && !freeRec && loopSamples > 0;
         if (!offlineRender) updateLoopPeaks();
         // Source clips were recorded at clipReferenceBpm. Advance their phase
@@ -1327,7 +1336,6 @@ struct Session::Impl {
             if (until >= 0 && until < fadeTotal) gain = std::min(gain, (float)(until / fadeTotal));
             sceneGain[(size_t)i] = std::max(0.f, std::min(1.f, gain));
         }
-        const bool locked = !ramp && std::fabs(spd - 1.0) < 0.01;
         // All eight clips read from the same CUE head, generated only once per
         // audio frame (not once per track). 1/1 is one 4/4 bar at the session BPM.
         const bool cueAudible = (cueActive || cueMix > 0.f) && tl && !scrubbing;
@@ -1356,8 +1364,33 @@ struct Session::Impl {
                 }
             }
         }
-        const double tb = loopSamples > 0 ? (locked ? (double)(p0 % loopSamples) : tapePos) : 0.0;
-        if (loopSamples > 0) tapePos = ramp ? tapeEnd : !tl ? (double)(p0 % loopSamples) : locked ? (double)((p0 + n) % loopSamples) : std::fmod(tb + n * spd, (double)loopSamples);
+        if (loopSamples > 0) {
+            if (ramp) tapePos = tapeEnd;
+            else if (tl) {
+                // One fractional source head, for both playback and writing.
+                // Treating .99x..1.01x as integer speed skipped or doubled
+                // source cells at every callback, storing crackles permanently.
+                const double length = loopSamples;
+                double head = tapePos;
+                for (int i = 0; i < n; ++i) {
+                    cpArr[(size_t)i] = head;
+                    head += spd;
+                    if (head >= length) head = std::fmod(head, length);
+                }
+                tapePos = head;
+            }
+        }
+        // Compute the recording clock only once, not once per active track.
+        std::array<double, kBlock> recordPhases{};
+        const bool anyOverdub = std::any_of(tracks.begin(), tracks.end(), [](const auto& t) { return t->clipRec; });
+        if (anyOverdub) {
+            const double step = correctBpm / (60.0 * sr);
+            for (int i = 0; i < n; ++i) {
+                double phase = std::fmod(metroPosition + i * step, (double)metroBeats);
+                if (metroBeats - phase < 1e-8) phase = 0.;
+                recordPhases[(size_t)i] = phase;
+            }
+        }
         bool anyEvents;
         std::vector<Arp::Ev> evs;
         for (int ti = 0; ti < kTracks; ti++) {
@@ -1404,9 +1437,14 @@ struct Session::Impl {
             // the sound of the track itself (before the loop is added), for the free take
             if (freeRec && loopSrc == 1 && ti == freeTrack) for (int i = 0; i < n * 2; i++) freeBuf[freeBase + (size_t)i] += bus[(size_t)i];
             if (tl || scrubbing) {
+                const bool writing = t.clipRec && !ramp && !cueAudible;
+                // Do COW/size validation once per block, not for each sample.
+                if (writing) {
+                    if (!t.clip.unique()) t.clip = std::make_shared<std::vector<float>>(*t.clip);
+                    if (t.clip->size() != (size_t)loopSamples * 2) t.clip->assign((size_t)loopSamples * 2, 0.f);
+                }
                 for (int i = 0; i < n; i++) {
-                    const int32_t k0 = (p0 + i) % loopSamples;
-                    const double cp = ramp ? cpArr[(size_t)i] : locked ? (double)k0 : std::fmod(tb + i * spd, (double)loopSamples);
+                    const double cp = cpArr[(size_t)i];
                     const float lg = ramp ? rateArr[(size_t)i] : 1.f;   // while the tape starts / stops its level follows the speed
                     const float src0 = bus[2 * i], src1 = bus[2 * i + 1];
                     const int32_t k = (int32_t)cp % loopSamples;
@@ -1449,39 +1487,40 @@ struct Session::Impl {
                     }
                     // Mark the current write phase on the exact metronome
                     // clock, even when the CUE/scrub prevents writing.
-                    bool provisional = false;
-                    if (t.clipRec) {
-                        const double beat = metroPosition + i * correctBpm / (60.0 * sr);
-                        double recPhase = std::fmod(beat, (double)metroBeats);
-                        if (metroBeats - recPhase < 1e-8) recPhase = 0.;
-                        provisional = provisionalRecFrame(t, recPhase);
-                    }
-                    // Never overdub stuttered audio into the original clip.
-                    if (t.clipRec && !ramp && !cueAudible) {
-                        if (!t.clip.unique()) t.clip = std::make_shared<std::vector<float>>(*t.clip);
-                        if (t.clip->size() != (size_t)loopSamples * 2) t.clip->assign((size_t)loopSamples * 2, 0.f);
+                    const bool provisional = t.clipRec && provisionalRecFrame(t, recordPhases[(size_t)i]);
+                    // Never overdub stuttered/scrubbed audio into the original clip.
+                    if (writing) {
                         auto& c = *t.clip;
-                        // recording works at any tape speed, as the head of a tape machine: the input lands on the moving tape position.
-                        // Slower than 1x the input is spread over the two neighbouring cells weighted by the speed (no pile-up);
-                        // faster than 1x the cells the tape skipped since the last sample are filled by interpolating the input (no holes).
-                        const float il = loopSrc == 0 && in ? in[2 * i] : loopSrc == 1 ? src0 : 0.f, ir = loopSrc == 0 && in ? in[2 * i + 1] : loopSrc == 1 ? src1 : 0.f;
-                        if (locked) { addRecordedCell(t, c, k, il, ir, provisional); t.recPrevOk = false; }
-                        else if (spd >= 1.0) {
-                            if (t.recPrevOk) {
-                                const double p = t.recPrevCp; double cur = cp; if (cur < p) cur += (double)loopSamples;
-                                for (int64_t cell = (int64_t)std::floor(p) + 1; cell <= (int64_t)std::floor(cur); cell++) {
-                                    const float u = (float)((cell - p) / (cur - p)); const size_t idx = (size_t)(cell % loopSamples);
-                                    addRecordedCell(t, c, idx, t.recPrevL + (il - t.recPrevL) * u,
-                                                    t.recPrevR + (ir - t.recPrevR) * u, provisional);
-                                }
-                            } else { addRecordedCell(t, c, k, il, ir, provisional); }
-                            t.recPrevCp = cp; t.recPrevL = il; t.recPrevR = ir; t.recPrevOk = true;
-                        } else {
-                            const float fr = (float)(cp - std::floor(cp)), w = (float)spd; const size_t k1 = (size_t)((k + 1) % loopSamples);
-                            addRecordedCell(t, c, k, il * w * (1.f - fr), ir * w * (1.f - fr), provisional);
-                            addRecordedCell(t, c, k1, il * w * fr, ir * w * fr, provisional);
-                            t.recPrevOk = false;
+                        const float il = loopSrc == 0 && in ? in[2 * i] : loopSrc == 1 ? src0 : 0.f,
+                                    ir = loopSrc == 0 && in ? in[2 * i + 1] : loopSrc == 1 ? src1 : 0.f;
+                        // Resample onto consecutive *source* cells at all speeds.
+                        // Each integer cell is visited exactly once per tape
+                        // revolution. Interpolation also avoids the oscillating
+                        // gain caused by the old sub-unity weighted splat.
+                        bool adjacent = false;
+                        double p = t.recPrevCp, cur = cp;
+                        if (t.recPrevOk) {
+                            if (cur < p) cur += (double)loopSamples;
+                            const double advance = cur - p;
+                            // A seek or discontinuous head jump is not a
+                            // wrap. Never fill a skipped region with PCM.
+                            adjacent = advance > 0. &&
+                                std::fabs(advance - t.recPrevStep) < 1e-5;
                         }
+                        if (adjacent) {
+                            const int64_t first = (int64_t)std::floor(p + 1e-9) + 1;
+                            const int64_t last = (int64_t)std::floor(cur + 1e-9);
+                            for (int64_t cell = first; cell <= last; ++cell) {
+                                const float u = (float)std::clamp((cell - p) / (cur - p), 0., 1.);
+                                const size_t idx = (size_t)(cell % loopSamples);
+                                addRecordedCell(t, c, idx, t.recPrevL + (il - t.recPrevL) * u,
+                                                t.recPrevR + (ir - t.recPrevR) * u, provisional);
+                            }
+                        } else {
+                            addRecordedCell(t, c, k, il, ir, provisional);
+                        }
+                        t.recPrevCp = cp; t.recPrevStep = spd; t.recPrevL = il; t.recPrevR = ir;
+                        t.recPrevOk = true;
                         t.clipHas = true; t.recWrote = true;
                     } else t.recPrevOk = false;
                 }
@@ -1618,10 +1657,13 @@ struct Session::Impl {
         a_master.store(std::max(mp, a_master.load() * 0.92f));
         if (playing) {
             // Scene boundaries and the sequencer follow actual tape movement.
-            pos += freeRec ? rateSum : rateSum * spd;
-            if (freeRec) a_freeSec = (float)(pos / sr);
-            else if (loopSamples > 0 && pos >= loopSamples)
-                pos = std::fmod(pos, (double)loopSamples);
+            if (freeRec) {
+                pos += rateSum; a_freeSec = (float)(pos / sr);
+            } else if (loopSamples > 0) {
+                // Keep transport/UI and both tape operations on the exact same
+                // fractional clock, including after a change of playback speed.
+                pos = tapePos;
+            } else pos += rateSum * spd;
         }
         if (scrubbing) { pos = tapeEnd; }
         // Transport controls recorded tape only; live instrument voices remain playable.
@@ -2012,6 +2054,7 @@ void Session::seek(float f) {
         d->pos = p; d->tapePos = p;
         d->alignGridToPosition();
         d->resetRecordGrid();
+        for (auto& t : d->tracks) t->recPrevOk = false;
         d->seqLastStep = -1;
         if (d->pendingRecord >= 0 && !d->recordCountIn)
             d->recordWaitBeats = d->metroPosition < 1e-8 ? 0. : d->metroBeats - d->metroPosition;

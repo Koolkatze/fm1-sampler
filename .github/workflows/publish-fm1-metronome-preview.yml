@@ -37,6 +37,8 @@ jobs:
           ./engine/build/test_record_clock
           make -C engine "$GITHUB_WORKSPACE/engine/build/test_loop_bars"
           ./engine/build/test_loop_bars
+          make -C engine "$GITHUB_WORKSPACE/engine/build/test_overdub_pcm"
+          ./engine/build/test_overdub_pcm
       - name: Check full sampler app regression tests
         run: |
           make -C engine "$GITHUB_WORKSPACE/engine/build/test_app"
@@ -135,7 +137,7 @@ jobs:
           info=$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" | head -n 1)
           echo "$info"
           if [[ "$info" != *"name='com.ferluht.fm1sampler.scenes'"* ]] || \
-             [[ "$info" != *"versionCode='82'"* ]]; then
+             [[ "$info" != *"versionCode='83'"* ]]; then
             echo "::error::APK package or version changed; refusing to publish an incompatible upgrade"
             exit 1
           fi
