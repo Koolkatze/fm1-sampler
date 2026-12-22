@@ -28,19 +28,21 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
-      - name: Check sampler regression tests
+      - name: Check native tempo and exact recording boundaries
         run: |
           make -C engine -j2 all
-          make -C engine "$GITHUB_WORKSPACE/engine/build/test_app"
-          mkdir -p "$HOME/fm1-sampler"
-          ln -s "$GITHUB_WORKSPACE/samples" "$HOME/fm1-sampler/samples"
-          ./engine/build/test_app
           make -C engine "$GITHUB_WORKSPACE/engine/build/test_tempo"
           ./engine/build/test_tempo
           make -C engine "$GITHUB_WORKSPACE/engine/build/test_record_clock"
           ./engine/build/test_record_clock
           make -C engine "$GITHUB_WORKSPACE/engine/build/test_loop_bars"
           ./engine/build/test_loop_bars
+      - name: Check full sampler app regression tests
+        run: |
+          make -C engine "$GITHUB_WORKSPACE/engine/build/test_app"
+          mkdir -p "$HOME/fm1-sampler"
+          ln -s "$GITHUB_WORKSPACE/samples" "$HOME/fm1-sampler/samples"
+          ./engine/build/test_app
       - name: Test ADB TAR and FMP2 recovery tool
         run: |
           python3 -m py_compile tools/FM1_ADB_Recuperacion_0389.py
