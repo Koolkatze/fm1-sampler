@@ -27,7 +27,8 @@ public:
         bool playing;
         double pos;              // samples inside the loop
         double loopSamples;      // 0 = no loop yet
-        float bpm;
+        float bpm; // selected Tempo Flex (with Pitched Tempo effect)
+        float recordedBpm; // unprocessed shared loop tempo; valid only for populated tracks
         int loopBars;
         int seqStep, seqBeats;
         int seqScene; // 0..7 selected active sequencer scene, -1 when silent
@@ -88,9 +89,9 @@ public:
     void setSequencerVolume(int track, float gain); // 0..1.5; 1 = original sequencer level
     void loadSequencerSamplePath(const std::string& path, int track);
     void clearSequencerSample(int track);
-    void setMasterBpm(float bpm);
+    void setMasterBpm(float bpm, bool enabled = true);
     // Musical grid calibration only; never changes clip playback rate or PCM.
-    void setTempoCorrection(float ratio);
+    void setCorrectBpm(float bpm);
     void setGlobalPitch(float semitones, float cents);  // independent of tempo
     void setPitchedTempo(float ratio);                 // tape-like coupling
     // Metronome modes: 0 PLAY/REC, 1 REC, 2 OFF, 3 PLAY/REC MON, 4 REC MON, 5 OFF MON.

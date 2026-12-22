@@ -80,6 +80,25 @@ void SamplerUI::button(Rect r, const std::string& label, bool on, std::function<
     tap(r, std::move(f));
 }
 
+// One combined control: the upper button reads BPM, the lower row selects a
+// track by touch or the physical K3 without triggering a read.
+void SamplerUI::readTempoButton(Rect r) {
+    const float cx = r.x + r.w / 2, split = r.y + r.h * .57f;
+    const float labelSize = std::min(12.f, (r.w - 6) / 6.5f);
+    rrect(r, R_CONTROL, SURFACE);
+    stroke(r, R_CONTROL, ACCENT, 1);
+    text(cx, r.y + (split - r.y) / 2, labelSize, ACCENT, "READ TEMPO", 1, true);
+    line(r.x + 3, split, r.x + r.w - 3, split, OUTLINE, 1);
+    text(cx, split + (r.y + r.h - split) / 2, std::min(10.f, r.w / 9.f), TEXT,
+         "TRK " + std::to_string(app_.readTempoTrack() + 1), 1, true);
+    const float edge = r.w * .24f;
+    text(r.x + edge / 2, split + (r.y + r.h - split) / 2, 11, ACCENT, "<", 1, true);
+    text(r.x + r.w - edge / 2, split + (r.y + r.h - split) / 2, 11, ACCENT, ">", 1, true);
+    tap({r.x, r.y, r.w, split - r.y}, [this] { app_.readTempo(); });
+    tap({r.x, split, r.w / 2, r.y + r.h - split}, [this] { app_.setReadTempoTrack(app_.readTempoTrack() - 1); });
+    tap({cx, split, r.w / 2, r.y + r.h - split}, [this] { app_.setReadTempoTrack(app_.readTempoTrack() + 1); });
+}
+
 // ---- frame ----
 void SamplerUI::frame(uint32_t now) {
     now_ = now;
@@ -353,13 +372,19 @@ void SamplerUI::pageView(Rect r) {
         text(w.x + 8, cy + 16, 10, kDim, "K1: STRAIGHT / TRIPLET   OCT+ + PLAY: REPEAT", 0, false);
         break; }
     case P::P_LEN: {   // the loop as bars: one block per bar with its beats, the orange playhead
-        const int bars = std::max(1, st_.loopBars), shown = std::min(bars, 16);
-        head = bars > 0 && st_.loopSamples > 0 ? std::to_string(bars) + (bars == 1 ? " BAR  " : " BARS  ") + num("%.0f BPM", app_.correctedTempoBpm()) : "NO LOOP";
-        const float gap = 4, bw = (w.w - gap * (shown - 1)) / shown, bh = 44;
-        for (int b = 0; b < shown; b++) {
-            const float x = w.x + b * (bw + gap);
-            rrect({x, cy - bh / 2, bw, bh}, 0, st_.loopSamples > 0 ? kPaper : kLine);
-            for (int q = 1; q < 4; q++) vbar(x + bw * q / 4, cy - bh / 2 + 4, cy + bh / 2 - 4, kBg, 1.2f);
+        const double seconds = st_.loopSamples / app_.session().sampleRate();
+        const int bars = app_.gridBars(seconds);
+        head = bars > 0 ? std::to_string(bars) + (bars == 1 ? " BAR  " : " BARS  ") + num("%.0f BPM", app_.correctedTempoBpm()) : "NO LOOP";
+        const float bh = 44;
+        const double barWidth = bars > 0 ? w.w * app_.gridBarSeconds() / seconds : w.w;
+        const int stride = std::max(1, (int)std::ceil(6 / std::max(0.01, barWidth)));
+        for (int b = 0; b < std::max(1, bars); b += stride) {
+            const float x = w.x + b * barWidth;
+            const float bw = std::min((float)(barWidth * stride), w.x + w.w - x);
+            rrect({x, cy - bh / 2, std::max(0.f, bw - 2), bh}, 0, bars > 0 ? kPaper : kLine);
+            if (stride == 1 && barWidth / app_.gridBeats() >= 4)
+                for (int q = 1; q < app_.gridBeats() && barWidth * q / app_.gridBeats() < bw; q++)
+                    vbar(x + barWidth * q / app_.gridBeats(), cy - bh / 2 + 4, cy + bh / 2 - 4, kBg, 1.2f);
         }
         if (st_.loopSamples > 0) vbar(w.x + std::min(1.f, loopPos()) * w.w, cy - 34, cy + 34, kOrange, 2.7f);
         break; }
@@ -530,6 +555,29 @@ float SamplerUI::loopPos() const {
     return st_.track_has_clip[t] ? st_.clipPos[t] : (float)(st_.pos / st_.loopSamples);
 }
 
+// Grid lines are anchored to unprocessed recording seconds, not the current
+// loop count or tape/Flex rate. The final measure may be incomplete.
+void SamplerUI::timeGrid(Rect r, float duration, float width) {
+    if (duration <= 0 || width <= 0) return;
+    const double beatPx = width * 60.0 / (app_.correctedTempoBpm() * duration);
+    const double barPx = beatPx * app_.gridBeats();
+    int stride = 1;
+    while (barPx * stride < 30) stride *= 2;
+    const int bars = app_.gridBars(duration);
+    for (int b = 0; b < bars; b += stride) {
+        const float x = r.x + b * barPx;
+        if (x + 2 >= r.x + width) break;
+        rrect({x, r.y + 22, 1.5f, r.h - 24}, 0, kLine);
+        if (x + 24 <= r.x + width) text(x + 4, r.y + 8, 9, kDim, std::to_string(b + 1), 0, true);
+        if (stride == 1 && beatPx >= 7)
+            for (int q = 1; q < app_.gridBeats(); ++q) {
+                const float bx = x + q * beatPx;
+                if (bx >= r.x + width) break;
+                line(bx, r.y + 22, bx, r.y + r.h - 2, kLine, .6f);
+            }
+    }
+}
+
 // Timeline of the selected track: a ruler with bars and seconds, the loop's waveform, the playhead. Drag anywhere on it to scrub.
 void SamplerUI::timeline(Rect r) {
     const int t = app_.track();
@@ -540,15 +588,8 @@ void SamplerUI::timeline(Rect r) {
         if (!st_.freeRecording) { text(tx + tw / 2, r.y + r.h / 2, 12, kDim, st_.freeArmed ? "WAITING FOR THE FIRST SOUND" : "NO LOOP: PRESS REC AND PLAY", 1, true); return; }
         // the first take: its waveform is drawn as it is recorded, squeezed into the width (so the whole take is always in view), seconds on the ruler
         static float fp[18500]; const int n = app_.session().freePeaks(fp, 18500);
-        const float secs = std::max(1.f, st_.freeSeconds), pps = tw / secs;
-        static const float steps[] = {0.5f, 1, 2, 5, 10, 15, 30, 60, 120};
-        float step = 120; for (float sp : steps) if (sp * pps >= 44) { step = sp; break; }
-        for (float sec = 0; sec <= secs + 0.001f; sec += step) {
-            const float x = tx + sec * pps;
-            line(x, r.y + 4, x, r.y + 12, kDim, 1);
-            char lb[16]; if (secs >= 60) snprintf(lb, sizeof lb, "%d:%02d", (int)sec / 60, (int)sec % 60); else snprintf(lb, sizeof lb, step < 1 ? "%.1fs" : "%.0fs", sec);
-            if (x + 26 < tx + tw - 70) text(x + 4, r.y + 8, 9, kDim, lb, 0, true);
-        }
+        const float secs = std::max(1.f, st_.freeSeconds);
+        timeGrid(r, secs, tw);
         float mx = 0.08f; for (int i = 0; i < n; i++) mx = std::max(mx, fp[i]);
         const int cols = std::max(1, (int)(tw / 2)), per = std::max(1, (n + cols - 1) / cols), cnt = (n + per - 1) / per;
         const float cy = wy + wh / 2, bw = tw * ((float)n * 0.01f / secs) / std::max(1, cnt);
@@ -562,13 +603,7 @@ void SamplerUI::timeline(Rect r) {
         text(tx + tw - 4, r.y + 8, 9, kOrange, "REC " + num("%.1f", st_.freeSeconds) + " S", 2, true);
         return;
     }
-    const float barSec = loopSec / std::max(1, st_.loopBars), pps = tw / loopSec;
-    const float barPx = barSec * pps; const int every = barPx >= 26 ? 1 : barPx >= 13 ? 2 : barPx >= 7 ? 4 : 8;
-    for (int b = 0; b <= st_.loopBars; b++) {   // bars: the number in the dim tone, a thin line through the waveform
-        const float x = tx + b * barPx;
-        if (b < st_.loopBars && b % every == 0) text(x + 4, r.y + 8, 9, kDim, std::to_string(b + 1), 0, true);
-        if (b % every == 0 && b < st_.loopBars) rrect({x, wy, 1.5f, wh}, 0, kLine);
-    }
+    timeGrid(r, loopSec, tw);
     float pk[Session::kLoopBins]; const int n = app_.session().loopPeaks(t, pk, Session::kLoopBins);
     const bool rec = st_.track_clip_rec[t];
     if (n > 0 && st_.track_has_clip[t]) {
@@ -812,8 +847,9 @@ void SamplerUI::deck(Rect r) {
     if (app_.metronomeSelected() && app_.page() == SamplerApp::P_METRO_CORRECT) {
         const float cell = w0 / 4.f;
         knob(x0 + cell * .5f, knobY, app_.page(), 0);
-        button({x0 + cell + 4, 189, cell * 2.f - 8, 85}, "TAP TEMPO", false,
-               [this] { app_.tapTempo(now_); }, 18, true);
+        button({x0 + cell + 4, 189, cell - 8, 85}, "TAP TEMPO", false,
+               [this] { app_.tapTempo(now_); }, 12, true);
+        readTempoButton({x0 + cell * 2.f + 4, 189, cell - 8, 85});
         knob(x0 + cell * 3.5f, knobY, app_.page(), 3);
     } else {
         for (int i = 0; i < 4; i++) knob(x0 + 49 + i * 100, knobY, app_.page(), i);
@@ -1112,8 +1148,9 @@ void SamplerUI::pagePanel(Rect r) {
     if (app_.metronomeSelected() && app_.page() == SamplerApp::P_METRO_CORRECT) {
         const float cy = r.y + 80, cell = r.w / 4.f;
         knob(r.x + cell * .5f, cy, app_.page(), 0, true);
-        button({r.x + cell + 3, cy - 30, cell * 2.f - 6, 75}, "TAP TEMPO", false,
-               [this] { app_.tapTempo(now_); }, 12, true);
+        button({r.x + cell + 3, cy - 30, cell - 6, 75}, "TAP TEMPO", false,
+               [this] { app_.tapTempo(now_); }, 10, true);
+        readTempoButton({r.x + cell * 2.f + 3, cy - 30, cell - 6, 75});
         knob(r.x + cell * 3.5f, cy, app_.page(), 3, true);
         return;
     }

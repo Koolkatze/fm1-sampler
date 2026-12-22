@@ -8,6 +8,7 @@
 #pragma once
 #include "../session/Session.h"
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -76,9 +77,15 @@ public:
     int pitchCents() const { return pitchCents_; }
     float pitchedTempo() const { return pitchedTempo_; }
     void setTempoFlexBpm(float bpm);
-    float correctedTempoBpm() const { return tempoFlexBpm_ * pitchedTempo_ * tempoCorrection_; }
+    float correctedTempoBpm() const { return correctBpm_; }
     void setCorrectTempoBpm(float bpm);
     void tapTempo(uint32_t nowMs);
+    int readTempoTrack() const { return readTempoTrack_; }
+    void setReadTempoTrack(int track) { readTempoTrack_ = std::clamp(track, 0, kTracks - 1); }
+    bool readTempo();
+    double gridBarSeconds() const { return 60.0 * metroBeats_ / correctBpm_; }
+    int gridBeats() const { return metroBeats_; }
+    int gridBars(double seconds) const;
     void setPitchSemitones(int semis);
     void setPitchCents(int cents);
     void setPitchedTempo(float ratio);
@@ -281,7 +288,9 @@ private:
     bool metroSelected_ = false;
     int metroBeats_ = 4, metroMode_ = 2; // OFF until user enables click
     float metroSwing_ = 0.f, metroVolume_ = 0.7f;
-    float tempoCorrection_ = 1.f;
+    float correctBpm_ = 120.f;
+    int readTempoTrack_ = 0;
+    bool flexEnabled_ = false;
     uint32_t lastTempoTap_ = 0;
     bool haveTempoTap_ = false;
     std::deque<uint32_t> tempoTapIntervals_;
@@ -307,8 +316,6 @@ private:
     std::array<std::string, kSeqTracks> seqSourceNames_{};
     std::array<float, kSeqTracks> seqVolume_{1,1,1,1,1,1,1,1};
     float tempoFlexBpm_ = 120.f, pitchedTempo_ = 1.f;
-    double observedLoopSamples_ = 0.;
-    int observedScene_ = -1;
     int pitchSemis_ = 0, pitchCents_ = 0;
     // global effects
     float reverbSize_ = 0.7f, reverbDw_ = 0.35f, delayTime_ = 0.4f, delayFb_ = 0.45f;

@@ -200,7 +200,7 @@ struct Session::Impl {
         int sampleRate = 0, loopSamples = 0;
         float tapeSpeed = 1.f, masterVolume = 0.9f;
         float sourceBpm = 120.f, projectBpm = 120.f, globalPitch = 0.f;
-        float tempoCorrection = 1.f;
+        float correctBpm = 120.f;
         float returns[2] = {0.35f, 0.7f};
         float reverbSize = 0.7f, delaySeconds = 0.4f, delayFeedback = 0.4f;
     };
@@ -243,6 +243,35 @@ struct Session::Impl {
         a_seqScene = seqAudible ? slot : -1;
     }
     std::array<std::unique_ptr<Sampler>, Session::kSeqTracks> seqSampler{};
+    std::array<std::atomic<uint64_t>, Session::kSeqTracks> seqFlexTicket{};
+    // Flex is an audio-duration effect on sequencer sounds, not its event clock.
+    static std::shared_ptr<const SampleBuf> stretchSeqSound(const std::shared_ptr<const SampleBuf>& src, float speed) {
+        if (!src || src->frames < 64 || std::fabs(speed - 1.f) < .005f) return {};
+        auto out = std::make_shared<SampleBuf>();
+        out->sr = src->sr;
+        out->d = stretchPitch(src->d, src->sr, speed, 0.f);
+        out->frames = std::max(64, (int)std::lround(src->frames / speed));
+        out->d.resize((size_t)out->frames * 2, 0.f);
+        return out;
+    }
+    void refreshSeqFlex(int track) {
+        const uint64_t generation = ++seqFlexTicket[(size_t)track];
+        auto& voice = seqSampler[(size_t)track];
+        if (!voice || offlineRender) return;
+        const float speed = tempoFlexOverride ? tempoFlexReference / 120.f : 1.f;
+        const auto src = voice->original();
+        if (std::fabs(speed - 1.f) < .005f) { voice->setProcessed(nullptr, 0.f, 1.f); return; }
+        job([this, track, generation, src, speed] {
+            if (seqFlexTicket[(size_t)track] != generation) return;
+            std::shared_ptr<const SampleBuf> data;
+            try { data = stretchSeqSound(src, speed); } catch (const std::bad_alloc&) { return; }
+            post([this, track, generation, src, data] {
+                auto& v = seqSampler[(size_t)track];
+                if (seqFlexTicket[(size_t)track] == generation && v && v->original() == src)
+                    v->setProcessed(data, 0.f, 1.f);
+            });
+        });
+    }
     std::array<float, Session::kSeqTracks> seqVolume{1,1,1,1,1,1,1,1};
     std::array<float, Session::kSeqTracks> seqVolumeSmooth{1,1,1,1,1,1,1,1};
     std::array<std::string, Session::kSeqTracks> seqSourcePaths{};
@@ -250,7 +279,7 @@ struct Session::Impl {
     bool seqEnabled = true;
     double seqPhase = 0.;
     float seqPitchSemis = 0.f, seqPitchCents = 0.f, pitchedTempo = 1.f;
-    float tempoCorrection = 1.f; // grid only, not used by stretch/tape/sample DSP
+    float correctBpm = 120.f; // absolute musical clock, independent of all tape effects
     bool tempoFlexOverride = false;
     float tempoFlexReference = 120.f;
     float clipReferenceBpm = 120.f;
@@ -279,6 +308,7 @@ struct Session::Impl {
     int metroClickAge = 999999;
     bool metroClickAccent = false;
     std::atomic<int> a_metroBeats{4}, a_metroMode{2};
+    std::atomic<float> a_recordedBpm{0.f};
     std::atomic<float> a_metroSwing{0.f}, a_metroVolume{.7f}, a_metroPhase{0.f}, a_metroBpm{120.f};
     std::atomic<bool> a_metroRecording{false};
     double pos = 0; int32_t loopSamples = 0;
@@ -293,7 +323,7 @@ struct Session::Impl {
     std::vector<float> cueMixArr, cueEdgeArr;
 
     // free take
-    bool freeRec = false, freeArmed = false; int freeTrack = 0; std::vector<float> freeBuf;
+    bool freeRec = false, freeArmed = false; int freeTrack = 0, freeMeter = 4; float freeGridBpm = 120.f; std::vector<float> freeBuf;
 
     // microphone sampler
     std::string dataDir, sampleDir;
@@ -385,23 +415,20 @@ struct Session::Impl {
         std::array<std::pair<int, int>, kBlock> triggers{};
         int triggerCount = 0;
         // Do not restart a 64/4 sequence whenever a shorter looper clip wraps.
-        // Instead integrate the exact tape-head advance, including start/stop
-        // acceleration. With no recorded loop the project BPM drives the clock.
+        // Correct Tempo is the absolute step clock, including when Flex is active.
         if (scrubbing && loopSamples > 0) {
-            seqPhase = std::fmod(tapePos * clipReferenceBpm * tempoCorrection * 4.0 / (60.0 * sr),
+            seqPhase = std::fmod(tapePos * correctBpm * 4.0 / (60.0 * sr),
                                  (double)total);
             seqLastStep = -1;
         } else if (seqEnabled && seqAudible && playing) {
-            const double advance = (loopSamples > 0
-                ? clipReferenceBpm * 4.0 * tapeRate
-                : bpm * pitchedTempo * 4.0) * tempoCorrection / (60.0 * sr);
+            const double advance = correctBpm * 4.0 / (60.0 * sr);
             for (int i = 0; i < n; ++i) {
                 const int step = (int)seqPhase % total;
                 if (step != seqLastStep && triggerCount < kBlock) {
                     triggers[(size_t)triggerCount++] = {i, step};
                     seqLastStep = step;
                 }
-                seqPhase += advance * (tapeRamp ? tapeRamp[(size_t)i] : 1.0);
+                seqPhase += advance;
                 if (seqPhase >= total) seqPhase = std::fmod(seqPhase, (double)total);
             }
         }
@@ -627,9 +654,9 @@ struct Session::Impl {
         loopBars = saved.bars; a_bars = loopBars;
         clipReferenceBpm = saved.tempo;
         bpm = tempoFlexOverride ? tempoFlexReference : saved.tempo;
-        a_bpm = bpm * pitchedTempo;
+        a_bpm = tempoFlexReference * pitchedTempo;
         pos = saved.pos; tapePos = saved.tapePos; rate = saved.rate;
-        seqPhase = std::fmod(std::max(0., pos) * bpm * tempoCorrection * 4.0 / (60.0 * sr),
+        seqPhase = std::fmod(std::max(0., pos) * correctBpm * 4.0 / (60.0 * sr),
                              (double)(seqBeats * 4));
         seqLastStep = -1;
         playing = saved.playing; stopping = saved.stopping;
@@ -657,7 +684,7 @@ struct Session::Impl {
         loopBars = sc.bars; a_bars = loopBars;
         clipReferenceBpm = sc.tempo;
         bpm = tempoFlexOverride ? tempoFlexReference : sc.tempo;
-        a_bpm = bpm * pitchedTempo;
+        a_bpm = tempoFlexReference * pitchedTempo;
         seqPerformance = true;
         activateSequencer(sc.seqScene ? (int)sc.seqScene - 1 : -1);
         activeScene = slot; pendingScene = -1; a_activeScene = slot; a_queuedScene = -1;
@@ -706,12 +733,10 @@ struct Session::Impl {
         cueActive = false; cueMix = 0.f;
         scrubActive = scrubTail = false; freeBuf.clear();
         const auto& c = s.current;
-        loopSamples = c.samples; loopBars = c.bars; bpm = c.tempo;
+        loopSamples = c.samples; loopBars = c.bars; bpm = tempoFlexOverride ? tempoFlexReference : c.tempo;
         clipReferenceBpm = c.tempo;
-        tempoFlexOverride = false;
-        tempoFlexReference = bpm;
         pos = c.pos; tapePos = c.tapePos; rate = c.rate;
-        seqPhase = std::fmod(std::max(0., pos) * bpm * tempoCorrection * 4.0 / (60.0 * sr),
+        seqPhase = std::fmod(std::max(0., pos) * correctBpm * 4.0 / (60.0 * sr),
                              (double)(seqBeats * 4));
         seqLastStep = -1;
         metroPosition = std::fmod(seqPhase / 4.0, (double)metroBeats);
@@ -756,7 +781,7 @@ struct Session::Impl {
         pendingAt = s.pendingAt; songPlaying = s.songPlaying; songStep = s.songStep;
         sceneFadeFrames = std::max(1, sr / 180);
         updateSceneMask();
-        a_loop = loopSamples; a_bars = loopBars; a_bpm = bpm * pitchedTempo;
+        a_loop = loopSamples; a_bars = loopBars; a_bpm = tempoFlexReference * pitchedTempo;
         a_activeScene = activeScene; a_queuedScene = pendingScene;
         a_arrangementLoaded = true;
         projectRestored = true; // asynchronous startup scene restore must not overwrite it
@@ -893,7 +918,7 @@ struct Session::Impl {
     void freeStart(int track) {
         for (auto& t : tracks) { releaseAll(*t); t->clip = std::make_shared<std::vector<float>>(); t->clipHas = false; t->clipRec = false; }
         loopSamples = 0; a_loop = 0;
-        freeArmed = true; a_freeArmed = true; freeRec = false; freeTrack = track;
+        freeArmed = true; a_freeArmed = true; freeRec = false; freeTrack = track; freeMeter = metroBeats; freeGridBpm = correctBpm;
         freeBuf.clear(); freeBuf.reserve((size_t)sr * 2 * 30);
         freeN = 0; freeAcc = 0; freeCnt = 0;
         pos = 0; playing = false;
@@ -906,21 +931,18 @@ struct Session::Impl {
         const double len = pos;
         if (len < 0.25 * sr) { pos = 0; freeBuf.clear(); return; }   // too short: treat as cancelled
         // bars and tempo that fit the take (shown to the user; the loop length is exactly the take)
-        const double barSec = 240.0 / bpm;
+        const double barSec = 60.0 * freeMeter / freeGridBpm;
         int n = std::min(32, std::max(1, (int)std::lround(len / sr / barSec)));
-        float nb = (float)(n * 240.0 * sr / len);
-        while (nb > 300.f && n > 1) { n--; nb = (float)(n * 240.0 * sr / len); }
-        while (nb < 30.f && n < 32) { n++; nb = (float)(n * 240.0 * sr / len); }
-        // A first free take establishes its own measured clip tempo.
-        // Do not force the previous panel BPM onto an unquantized recording.
-        bpm = std::min(300.f, std::max(30.f, nb));
-        tempoFlexOverride = false;
-        tempoFlexReference = bpm;
-        a_bpm = bpm * pitchedTempo;
+        float nb = (float)(n * 60.0 * freeMeter * sr / len);
+        while (nb > 300.f && n > 1) { n--; nb = (float)(n * 60.0 * freeMeter * sr / len); }
+        while (nb < 30.f && n < 32) { n++; nb = (float)(n * 60.0 * freeMeter * sr / len); }
+        // Measure the source without changing either user-controlled BPM.
+        clipReferenceBpm = std::clamp(nb, 30.f, 300.f);
+        bpm = tempoFlexOverride ? tempoFlexReference : clipReferenceBpm;
         loopBars = n; a_bars = n;
         seqPhase = 0.; seqLastStep = -1;
         loopSamples = (int32_t)std::lround(len); a_loop = loopSamples;
-        clipReferenceBpm = bpm;
+        metroPosition = 0.; metroClickAge = sr;
         Track& ft = *tracks[freeTrack];
         if (!freeBuf.empty()) { freeBuf.resize((size_t)loopSamples * 2, 0.f); ft.clip = std::make_shared<std::vector<float>>(std::move(freeBuf)); ft.clipHas = true; }
         freeBuf = {};
@@ -1120,7 +1142,7 @@ struct Session::Impl {
             }
             // Every binary duration has a triplet alternative (two thirds
             // of the straight note): 1/4T is 1/6 of a 4/4 bar.
-            const double straight = (240.0 * sr / std::max(1.f, bpm * pitchedTempo * tempoCorrection))
+            const double straight = (240.0 * sr / std::max(1.f, correctBpm))
                                   / (double)(1 << (cueDivision / 2));
             const double length = std::max(1.0, std::min((double)loopSamples,
                 straight * ((cueDivision & 1) ? 2.0 / 3.0 : 1.0)));
@@ -1166,7 +1188,7 @@ struct Session::Impl {
             evs.clear();
             for (auto& nt : t.pending) evs.push_back({0, nt.note, nt.vel});
             t.pending.clear();
-            if (t.arpOn) t.arp.run(n, bpm * pitchedTempo * tempoCorrection, sr, evs);
+            if (t.arpOn) t.arp.run(n, correctBpm, sr, evs);
             std::stable_sort(evs.begin(), evs.end(), [](const Arp::Ev& a, const Arp::Ev& b) { return a.offset < b.offset; });
             if (t.sampler) {
                 t.liveModPhase = std::fmod(t.liveModPhase + 5.f * n / sr, 1.f);
@@ -1346,18 +1368,13 @@ struct Session::Impl {
             ((metroMode == 1 || metroMode == 4) && metroRec));
         if (!metroRunning) { metroClickAge = sr; }
         const bool metroPhone = metroActive && metroMode < 3 && !offlineRender;
-        const double tapeClock = playing && loopSamples > 0 && !scrubbing
-            ? std::max(0.0, (double)tapeSpeed.load()) : 1.0;
-        const double rampClock = playing && loopSamples > 0 && ramp && !scrubbing
-            ? std::max(0.0, rateSum / n) : 1.0;
-        a_metroBpm.store((float)(bpm * pitchedTempo * tempoCorrection * tapeClock * rampClock));
-        const double beatStep = std::max(1.0, (double)bpm * pitchedTempo * tempoCorrection) * tapeClock / (60.0 * sr);
+        a_metroBpm.store(correctBpm);
+        const double beatStep = correctBpm / (60.0 * sr);
         const int clickLength = std::max(1, sr / 30);
         float mp = 0.f;
         for (int i = 0; i < n; ++i) {
             const double beat = metroPosition;
-            const double beatAdvance = (metroRunning ? beatStep : 0.0) *
-                (playing && loopSamples > 0 && ramp && !scrubbing ? rateArr[(size_t)i] : 1.0);
+            const double beatAdvance = metroRunning ? beatStep : 0.0;
             metroPosition += beatAdvance;
             if (metroPosition >= metroBeats) metroPosition = std::fmod(metroPosition, (double)metroBeats);
             const int beatIndex = (int)std::floor(beat);
@@ -1457,6 +1474,7 @@ void Session::process(float* out, const float* in, int frames) {
     d->a_pos = d->pos; d->a_playing = d->playing && !d->stopping; d->a_free = d->freeRec;
     uint32_t cm = 0, rm = 0;
     for (int i = 0; i < kTracks; i++) { cm |= (uint32_t)d->tracks[(size_t)i]->clipHas << i; rm |= (uint32_t)d->tracks[(size_t)i]->clipRec << i; }
+    d->a_recordedBpm = d->loopSamples > 0 ? d->clipReferenceBpm : 0.f;
     d->a_clip_mask = cm; d->a_cliprec_mask = rm;
     d->a_activeScene = d->activeScene; d->a_queuedScene = d->pendingScene;
     d->a_songPlaying = d->songPlaying; d->a_songStep = d->songStep;
@@ -1560,6 +1578,7 @@ void Session::loadSequencerSamplePath(const std::string& path, int track) {
             d->seqSourcePaths[(size_t)track] = path;
             std::swap(dst, *holder);
             d->bury(std::move(*holder));
+            d->refreshSeqFlex(track);
         });
     });
 }
@@ -1570,21 +1589,30 @@ void Session::clearSequencerSample(int track) {
         d->bury(std::move(d->seqSampler[(size_t)track]));
     });
 }
-void Session::setMasterBpm(float value) {
+void Session::setMasterBpm(float value, bool enabled) {
     if (!std::isfinite(value)) return;
     value = std::max(30.f, std::min(300.f, value));
-    d->post([this, value] {
-        d->tempoFlexOverride = true;
+    d->post([this, value, enabled] {
+        d->tempoFlexOverride = enabled;
         d->tempoFlexReference = value;
-        d->bpm = value;
+        d->bpm = enabled || d->loopSamples <= 0 ? value : d->clipReferenceBpm;
         d->a_bpm = value * d->pitchedTempo;
         d->refreshLoopProcessing();
+        for (int t = 0; t < kSeqTracks; ++t) d->refreshSeqFlex(t);
     });
 }
-void Session::setTempoCorrection(float ratio) {
-    if (!std::isfinite(ratio)) return;
-    ratio = std::clamp(ratio, .05f, 40.f);
-    d->post([this, ratio] { d->tempoCorrection = ratio; });
+void Session::setCorrectBpm(float value) {
+    if (!std::isfinite(value)) return;
+    value = std::clamp(value, 30.f, 300.f);
+    d->post([this, value] {
+        d->correctBpm = value; d->a_metroBpm = value;
+        if (d->loopSamples > 0) {
+            const double beat = d->pos * value / (60.0 * d->sr);
+            d->seqPhase = std::fmod(beat * 4.0, (double)(d->seqBeats * 4));
+            d->seqLastStep = (int)d->seqPhase;
+            d->metroPosition = std::fmod(beat, (double)d->metroBeats);
+        }
+    });
 }
 void Session::setGlobalPitch(float semis, float cents) {
     if (!std::isfinite(semis) || !std::isfinite(cents)) return;
@@ -1603,7 +1631,10 @@ void Session::setMetronome(int beats, float swing, float volume, int mode) {
     volume = clampf(volume, 0.f, 1.f);
     mode = std::max(0, std::min(5, mode));
     d->post([this, beats, swing, volume, mode] {
-        if (d->metroBeats != beats) d->metroPosition = std::fmod(d->metroPosition, (double)beats);
+        if (d->metroBeats != beats) {
+            const double beat = d->loopSamples > 0 ? d->pos * d->correctBpm / (60.0 * d->sr) : d->metroPosition;
+            d->metroPosition = std::fmod(beat, (double)beats);
+        }
         d->metroBeats = beats; d->metroSwing = swing;
         d->metroVolume = volume; d->metroMode = mode;
         d->a_metroBeats = beats; d->a_metroSwing = swing;
@@ -1615,7 +1646,7 @@ void Session::setPitchedTempo(float ratio) {
     ratio = std::max(.25f, std::min(2.f, ratio));
     // Keep the original Tape SPEED knob independent: Pitched Tempo multiplies
     // the playback rate at render time and never overwrites that setting.
-    d->post([this, ratio] { d->pitchedTempo = ratio; d->a_bpm = d->bpm * ratio; });
+    d->post([this, ratio] { d->pitchedTempo = ratio; d->a_bpm = d->tempoFlexReference * ratio; });
 }
 
 
@@ -1754,7 +1785,7 @@ void Session::seek(float f) {
         if (d->loopSamples <= 0 || d->freeRec) return;
         const double p = clampf(f, 0.f, 0.9999f) * d->loopSamples;
         d->pos = p; d->tapePos = p;
-        d->seqPhase = std::fmod(p * d->clipReferenceBpm * d->tempoCorrection * 4.0 / (60.0 * d->sr),
+        d->seqPhase = std::fmod(p * d->correctBpm * 4.0 / (60.0 * d->sr),
                                  (double)(d->seqBeats * 4));
         d->seqLastStep = -1;
         d->metroPosition = std::fmod(d->seqPhase / 4.0, (double)d->metroBeats);
@@ -1789,14 +1820,15 @@ void Session::captureScene(int slot, uint16_t tracks, int sequencerScene) {
         const int beats = sequencerScene >= 0 ? d->seqBanks[(size_t)sequencerScene].beats : 4;
         const float sourceTempo = fromComposition ? d->composition.tempo : d->clipReferenceBpm;
         // A LOOP part may contain only a complete sequencer scene.
-        if (samples <= 0 && sequencerScene >= 0)
-            samples = (int32_t)std::lround(d->sr * 60.0 * beats / std::max(30.f, d->bpm));
+        const bool hasSourceTimeline = samples > 0;
+        if (!hasSourceTimeline && sequencerScene >= 0)
+            samples = (int32_t)std::lround(d->sr * 60.0 * beats / d->correctBpm);
         if (samples <= 0) return;
         Impl::Scene replacement;
         replacement.seqScene = sequencerScene >= 0 ? (uint8_t)(sequencerScene + 1) : 0;
         replacement.filled = replacement.seqScene != 0;
         replacement.samples = samples;
-        replacement.tempo = fromComposition && d->composition.samples > 0 ? sourceTempo : d->bpm;
+        replacement.tempo = hasSourceTimeline ? sourceTempo : d->correctBpm;
         replacement.bars = fromComposition && d->composition.samples > 0 ? d->composition.bars :
                            d->loopSamples > 0 ? d->loopBars : std::max(1, (beats + 3) / 4);
         for (int i = 0; i < kTracks; ++i) {
@@ -2168,7 +2200,7 @@ bool Session::exportSong(const std::string& directory) {
         const float seqTapePitch = 12.f * std::log2(std::max(.25f, d->pitchedTempo));
         const auto order = d->songOrder;
         const bool flexible = d->tempoFlexOverride;
-        const float desiredBpm = d->bpm;
+        const float desiredBpm = d->tempoFlexReference;
         const double tapeRatio = d->tapeSpeed.load() * d->pitchedTempo;
         std::vector<uint64_t> sceneFrames;
         uint64_t songFrames = 0;
@@ -2203,7 +2235,7 @@ bool Session::exportSong(const std::string& directory) {
         fx.sampleRate = d->sr;
         fx.masterVolume = d->masterVol;
         fx.projectBpm = desiredBpm;
-        fx.tempoCorrection = d->tempoCorrection;
+        fx.correctBpm = d->correctBpm;
         fx.globalPitch = d->seqPitchSemis + d->seqPitchCents / 100.f;
         fx.tapeSpeed = (float)tapeRatio;
         fx.returns[0] = d->ret[0]; fx.returns[1] = d->ret[1];
@@ -2253,6 +2285,7 @@ bool Session::exportSong(const std::string& directory) {
                 auto voice = std::make_unique<Sampler>(fx.sampleRate);
                 if (!voice->load(path)) { d->loopExportOp = -2; return; }
                 voice->setMode(Sampler::ONESHOT);
+                if (flexible) voice->setProcessed(Impl::stretchSeqSound(voice->original(), fx.projectBpm / 120.f), 0.f, 1.f);
                 bounce.seqSampler[(size_t)t] = std::move(voice);
             }
             bounce.songOrder = order;
@@ -2261,7 +2294,7 @@ bool Session::exportSong(const std::string& directory) {
             bounce.tapeSpeed = fx.tapeSpeed;
             bounce.tempoFlexOverride = flexible;
             bounce.tempoFlexReference = fx.projectBpm;
-            bounce.tempoCorrection = fx.tempoCorrection;
+            bounce.correctBpm = fx.correctBpm;
             bounce.ret[0] = fx.returns[0];
             bounce.ret[1] = fx.returns[1];
             bounce.reverb.setSize(fx.reverbSize);
@@ -2880,7 +2913,7 @@ int Session::sampleRate() const { return d->sr; }
 Session::Status Session::status() const {
     Status s{};
     s.playing = d->a_playing; s.pos = d->a_pos; s.loopSamples = d->a_loop;
-    s.bpm = d->a_bpm; s.loopBars = d->a_bars;
+    s.bpm = d->a_bpm; s.loopBars = d->a_bars; s.recordedBpm = d->a_recordedBpm;
     s.seqStep = d->a_seqStep; s.seqBeats = d->a_seqBeats;
     s.seqScene = d->a_seqScene;
     s.sequencerEnabled = d->a_seqEnabled;

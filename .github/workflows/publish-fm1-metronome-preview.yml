@@ -35,6 +35,8 @@ jobs:
           mkdir -p "$HOME/fm1-sampler"
           ln -s "$GITHUB_WORKSPACE/samples" "$HOME/fm1-sampler/samples"
           ./engine/build/test_app
+          make -C engine "$GITHUB_WORKSPACE/engine/build/test_tempo"
+          ./engine/build/test_tempo
       - name: Test ADB TAR and FMP2 recovery tool
         run: |
           python3 -m py_compile tools/FM1_ADB_Recuperacion_0389.py
@@ -127,7 +129,7 @@ jobs:
           info=$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" | head -n 1)
           echo "$info"
           if [[ "$info" != *"name='com.ferluht.fm1sampler.scenes'"* ]] || \
-             [[ "$info" != *"versionCode='81'"* ]]; then
+             [[ "$info" != *"versionCode='82'"* ]]; then
             echo "::error::APK package or version changed; refusing to publish an incompatible upgrade"
             exit 1
           fi

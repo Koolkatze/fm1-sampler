@@ -173,12 +173,26 @@ void SamplerApp::sequencerSetStepNote(int step, int note) {
 }
 void SamplerApp::applyCorrectTempo(float bpm) {
     if (!std::isfinite(bpm)) return;
-    tempoCorrection_ = cl(bpm, 30.f, 300.f) / std::max(1.f, tempoFlexBpm_ * pitchedTempo_);
-    s_.setTempoCorrection(tempoCorrection_);
+    correctBpm_ = cl(bpm, 30.f, 300.f);
+    s_.setCorrectBpm(correctBpm_);
 }
 void SamplerApp::setCorrectTempoBpm(float bpm) {
     haveTempoTap_ = false; tempoTapIntervals_.clear();
     applyCorrectTempo(bpm);
+}
+int SamplerApp::gridBars(double seconds) const {
+    return seconds > 0 ? std::max(1, (int)std::ceil(seconds / gridBarSeconds() - 1e-6)) : 0;
+}
+bool SamplerApp::readTempo() {
+    const auto st = s_.status();
+    if (!st.track_has_clip[readTempoTrack_] || st.track_clip_rec[readTempoTrack_] ||
+        st.freeRecording || st.freeArmed || !std::isfinite(st.recordedBpm) || st.recordedBpm <= 0.f) {
+        say("TRACK " + std::to_string(readTempoTrack_ + 1) + " - NO FINISHED LOOP");
+        return false;
+    }
+    setCorrectTempoBpm(st.recordedBpm);
+    say("READ TRACK " + std::to_string(readTempoTrack_ + 1) + ": " + fmt("%.2f BPM", correctBpm_));
+    return true;
 }
 void SamplerApp::tapTempo(uint32_t now) {
     if (!haveTempoTap_ || now - lastTempoTap_ > 2000) {
@@ -196,6 +210,7 @@ void SamplerApp::tapTempo(uint32_t now) {
 }
 void SamplerApp::setTempoFlexBpm(float bpm) {
     tempoFlexBpm_ = std::max(30.f, std::min(300.f, bpm));
+    flexEnabled_ = true;
     s_.setMasterBpm(tempoFlexBpm_);
 }
 void SamplerApp::setPitchSemitones(int v) {
@@ -665,7 +680,7 @@ SamplerApp::Knobs SamplerApp::knobs(Page p) {
         k[0] = len;
         k[1] = act("DUPLICATE", "TURN: X2", true);
         k[2] = act("HALVE", "TURN: /2", false);
-        Knob b; b.name = "BARS / BPM"; b.valid = true; b.isChoice = true; b.value = fmt("%.0f", st_.loopBars) + " / " + fmt("%.0f", st_.bpm * tempoCorrection_); b.step = [](int) {}; b.set = [](float) {};
+        Knob b; b.name = "BARS / BPM"; b.valid = true; b.isChoice = true; b.value = std::to_string(gridBars(st_.loopSamples / s_.sampleRate())) + " / " + fmt("%.0f", correctBpm_); b.step = [](int) {}; b.set = [](float) {};
         k[3] = b;
         break;
     }
@@ -676,6 +691,11 @@ SamplerApp::Knobs SamplerApp::knobs(Page p) {
         a.norm = cl((correctedTempoBpm() - 30.f) / 270.f); a.valid = true;
         a.step = [this](int d) { setCorrectTempoBpm((std::round(correctedTempoBpm() * 100.f) + (d > 0 ? 10.f : -10.f)) / 100.f); };
         a.set = [this](float v) { setCorrectTempoBpm(std::round((30.f + cl(v) * 270.f) * 10.f) / 10.f); };
+        auto& read = k[2];
+        read.name = "READ TRACK"; read.value = "TRACK " + std::to_string(readTempoTrack_ + 1);
+        read.valid = read.isChoice = true; read.norm = readTempoTrack_ / float(kTracks - 1);
+        read.step = [this](int d) { setReadTempoTrack(readTempoTrack_ + (d > 0 ? 1 : -1)); };
+        read.set = [this](float v) { setReadTempoTrack((int)std::lround(cl(v) * (kTracks - 1))); };
         // K4 changes hundredths independently. Using integer hundredths avoids
         // repeated float additions and keeps the displayed and edited value aligned.
         const int cents = std::clamp((int)std::lround(correctedTempoBpm() * 100.f), 3000, 30000);
@@ -954,7 +974,7 @@ namespace {
 struct FullProjectSettings {
     uint32_t magic = 0x32505041;  // APP2
     // v4 adds independent sequencer and tempo fields without changing the v2/v3 prefix.
-    uint32_t version = 10, bytes = sizeof(FullProjectSettings);
+    uint32_t version = 11, bytes = sizeof(FullProjectSettings);
     std::array<SamplerApp::TrackState, 8> tracks{};
     SamplerApp::ScaleState scale{};
     float reverbSize = .7f, reverbWet = .35f, delayTime = .4f, delayFeedback = .45f;
@@ -996,6 +1016,9 @@ struct FullProjectSettings {
     uint8_t recoveryPadCompose = 0, recoveryReserved = 0;
     // v10: project-wide lane gain, for manual saves and recovery alike.
     std::array<float, SamplerApp::kSeqTracks> seqVolume{1,1,1,1,1,1,1,1};
+    // v11: absolute grid BPM and explicit Flex engagement; old prefix preserved.
+    float correctBpm = 120.f;
+    uint8_t flexEnabled = 0, readTempoTrack = 0, tempoReserved[2] = {};
 };
 static_assert(std::is_trivially_copyable_v<FullProjectSettings>);
 }
@@ -1079,7 +1102,8 @@ bool SamplerApp::saveProjectSnapshot(int slot, bool force) {
     m.seqEditedStep = seqEditStep_; m.sequencerMode = sequencerMode_ && (recovery || !padEditing());
     m.sequencerEnabled = 1;
     m.tempoBpm = tempoFlexBpm_; m.pitchedTempo = pitchedTempo_;
-    m.tempoCorrection = tempoCorrection_;
+    m.tempoCorrection = correctBpm_ / std::max(1.f, tempoFlexBpm_ * pitchedTempo_);
+    m.correctBpm = correctBpm_; m.flexEnabled = flexEnabled_; m.readTempoTrack = (uint8_t)readTempoTrack_;
     m.pitchSemis = pitchSemis_; m.pitchCents = pitchCents_;
     for (int t = 0; t < kSeqTracks; ++t) {
         std::snprintf(m.seqSampleNames[(size_t)t].data(),
@@ -1154,7 +1178,8 @@ void SamplerApp::applyLoadedProject(const Session::LoadedProject& project) {
     const bool oldProject = project.appState.size() == legacySize;
     const bool v4Project = project.appState.size() == offsetof(FullProjectSettings, seqScenesVelocity);
     const bool v5Project = project.appState.size() == offsetof(FullProjectSettings, extraTracks);
-    const bool v10Project = project.appState.size() == sizeof(FullProjectSettings);
+    const bool v11Project = project.appState.size() == sizeof(FullProjectSettings);
+    const bool v10Project = v11Project || project.appState.size() == offsetof(FullProjectSettings, correctBpm);
     const bool v9Project = v10Project || project.appState.size() == offsetof(FullProjectSettings, seqVolume);
     const bool v8Project = v9Project || project.appState.size() == offsetof(FullProjectSettings, recoveryPadSlot);
     const bool v7Project = v8Project || project.appState.size() == offsetof(FullProjectSettings, padVelocity);
@@ -1165,7 +1190,7 @@ void SamplerApp::applyLoadedProject(const Session::LoadedProject& project) {
     FullProjectSettings m{};
     std::memcpy(&m, project.appState.data(), project.appState.size());
     if (m.magic != 0x32505041 ||
-        (oldProject ? (m.version != 2 && m.version != 3) : v4Project ? m.version != 4 : v5Project ? m.version != 5 : v10Project ? m.version != 10 : v9Project ? m.version != 9 : v8Project ? m.version != 8 : v7Project ? m.version != 7 : m.version != 6) ||
+        (oldProject ? (m.version != 2 && m.version != 3) : v4Project ? m.version != 4 : v5Project ? m.version != 5 : v11Project ? m.version != 11 : v10Project ? m.version != 10 : v9Project ? m.version != 9 : v8Project ? m.version != 8 : v7Project ? m.version != 7 : m.version != 6) ||
         m.bytes != project.appState.size() || m.songSize > 64 ||
         m.selectedTrack < 0 || m.selectedTrack >= kTracks ||
         m.page < 0 || m.page >= kPages || m.selectedScene < 0 ||
@@ -1191,9 +1216,12 @@ void SamplerApp::applyLoadedProject(const Session::LoadedProject& project) {
     metroSwing_ = v6Project && std::isfinite(m.metronomeSwing) ? cl(m.metronomeSwing) : 0.f;
     metroVolume_ = v6Project && std::isfinite(m.metronomeVolume) ? cl(m.metronomeVolume) : .7f;
     metroMode_ = v6Project ? std::clamp((int)m.metronomeMode, 0, 5) : 2;
-    tempoCorrection_ = v7Project && std::isfinite(m.tempoCorrection) ? cl(m.tempoCorrection, .05f, 40.f) : 1.f;
-    haveTempoTap_ = false; tempoTapIntervals_.clear();
-    s_.setTempoCorrection(tempoCorrection_);
+    const float oldCorrection = v7Project && std::isfinite(m.tempoCorrection) ? cl(m.tempoCorrection, .05f, 40.f) : 1.f;
+    const float savedFlex = !oldProject && std::isfinite(m.tempoBpm) ? cl(m.tempoBpm, 30.f, 300.f) : 120.f;
+    const float savedPitch = !oldProject && std::isfinite(m.pitchedTempo) ? cl(m.pitchedTempo, .25f, 2.f) : 1.f;
+    flexEnabled_ = v11Project ? m.flexEnabled != 0 : !oldProject;
+    setReadTempoTrack(v11Project ? m.readTempoTrack : 0);
+    setCorrectTempoBpm(v11Project && std::isfinite(m.correctBpm) ? m.correctBpm : savedFlex * savedPitch * oldCorrection);
     applyMetronome();
     scale_ = m.scale;
     reverbSize_ = m.reverbSize; reverbDw_ = m.reverbWet;
@@ -1257,10 +1285,12 @@ void SamplerApp::applyLoadedProject(const Session::LoadedProject& project) {
                 hit = seqGrid_[(size_t)t][(size_t)i];
             }
         }
-        s_.setMasterBpm(tempoFlexBpm_);
+        s_.setMasterBpm(tempoFlexBpm_, flexEnabled_);
         s_.setGlobalPitch((float)pitchSemis_, (float)pitchCents_);
         s_.setPitchedTempo(pitchedTempo_);
     } else {
+        tempoFlexBpm_ = 120.f; pitchedTempo_ = 1.f;
+        s_.setMasterBpm(tempoFlexBpm_, false); s_.setPitchedTempo(1.f);
         // v2/v3 archives remain playable with fresh, unmodified sequencer lanes.
         sequencerMode_ = false;
         seqScene_ = 0;
@@ -1361,7 +1391,7 @@ bool SamplerApp::newFullProject() {
         say("FINISH RECORDING OR EXPORT FIRST"); return false;
     }
     FullProjectSettings m{};
-    m.version = 10; m.recoveryView = 0;
+    m.version = 11; m.recoveryView = 0;
     m.sceneTrackMask16 = 0xffff; m.metronomeMode = 2;
     m.seqScenesBeats.fill(4); m.padBeats.fill(4);
     for (auto& row : m.seqNote) row.fill(60);
@@ -1491,7 +1521,7 @@ std::string SamplerApp::loopText() const {
     if (st_.freeRecording) return fmt("RECORDING %.1fS", st_.freeSeconds);
     if (st_.track_clip_rec[track_]) return "OVERDUB";
     if (!loopAny_) return "LOOP EMPTY";
-    return fmt("LOOP %.0fBPM ", st_.bpm * tempoCorrection_) + std::to_string(st_.loopBars) + (st_.loopBars == 1 ? " BAR" : " BARS");
+    return fmt("LOOP %.0fBPM ", correctBpm_) + std::to_string(gridBars(st_.loopSamples / s_.sampleRate())) + (gridBars(st_.loopSamples / s_.sampleRate()) == 1 ? " BAR" : " BARS");
 }
 void SamplerApp::keyEvent(int raw, bool down, int velocity) {   // MIDI scene bank in LOOP mode; ordinary keyboard elsewhere
     if (raw < 0 || raw > 127) return;
@@ -1836,18 +1866,6 @@ void SamplerApp::tick(uint32_t now) {
             recoveryFingerprint_ = 0; recoveryLastAttempt_ = now;
         } else if (recoveryEnabled_) recoveryRequested_ = true;
     }
-    // Initial free recording chooses its own measured BPM. Scene changes can
-    // also change BPM. Keep the Tempo Flex knob on the audible transport value
-    // rather than an obsolete 120 BPM; do not overwrite a freshly loaded v4
-    // project's explicit saved setting before its audio command is applied.
-    if (!loadedThisTick &&
-        (observedLoopSamples_ != st_.loopSamples || observedScene_ != st_.activeScene)) {
-        const float ratio = std::max(.25f, pitchedTempo_);
-        if (std::isfinite(st_.bpm) && st_.bpm >= 30.f)
-            tempoFlexBpm_ = cl(st_.bpm / ratio, 30.f, 300.f);
-    }
-    observedLoopSamples_ = st_.loopSamples;
-    observedScene_ = st_.activeScene;
     const int projectState = s_.projectOperation();
     if (projectState != lastProjectOperation_) {
         lastProjectOperation_ = projectState;
@@ -2063,7 +2081,7 @@ void SamplerApp::draw(uint32_t now) {
     else if (metroSelected_)
         line = std::to_string(metroBeats_) + "/4  CLICK " + std::to_string(metroMode_) + "  SEL: NEXT PAGE";
     else if (sequencerMode_)
-        line = fmt("SEQ %.0f BPM  ", st_.bpm * tempoCorrection_) + std::to_string(seqBeats_) +
+        line = fmt("SEQ %.0f BPM  ", correctBpm_) + std::to_string(seqBeats_) +
                "/4  PAGE " + std::to_string(seqPage_ + 1);
     else line = std::string(kAlgo[ts_[track_].algo]) + "  " + loopText();
     const bool browserNotice = browserTouchedAt_ && now - browserTouchedAt_ < 4000;
@@ -2099,7 +2117,7 @@ void SamplerApp::draw(uint32_t now) {
         rects_[70 + i] = ~0ull;
         rect(70 + i, cx, cy + 38, bw, 3, ACCENT);
     }
-    const char* hint = metroSelected_ ? (page_ == P_METRO_CORRECT ? "K1: BPM  K4: DECIMALS  TAP: PHONE" : "SELECT: METRONOME PAGE  K1..K4: EDIT") : sequencerMode_ ? "16 WHITE: STEPS  8 BLACK: TRACKS  K1: PAGE" : mic_ == 1 ? (page_ == P_SAVE ? "K4 = TRIGGER LEVEL  LINE = THRESHOLD" : "K1 = TRIGGER LEVEL  LINE = THRESHOLD") : mic_ == 2 ? "RECORDING  K1 ON LOOP PAGE STOPS"  : page_ == P_CUE ? "OCT+ + OCT- MENU   K1 RATE / TRIPLETS" : page_ == P_LEN ? "TURN K1: X2 OR /2  THE LOOP REPEATS" : page_ == P_SAVE ? "SAVE AND CLEAR LOOPS: PROJECT MENU ON THE PHONE" : page_ == P_KEY ? "KEYS FOLLOW THE KEY  CHANGE ANY TIME"
+    const char* hint = metroSelected_ ? (page_ == P_METRO_CORRECT ? "K1: BPM  K3: READ TRACK  K4: DECIMALS" : "SELECT: METRONOME PAGE  K1..K4: EDIT") : sequencerMode_ ? "16 WHITE: STEPS  8 BLACK: TRACKS  K1: PAGE" : mic_ == 1 ? (page_ == P_SAVE ? "K4 = TRIGGER LEVEL  LINE = THRESHOLD" : "K1 = TRIGGER LEVEL  LINE = THRESHOLD") : mic_ == 2 ? "RECORDING  K1 ON LOOP PAGE STOPS"  : page_ == P_CUE ? "OCT+ + OCT- MENU   K1 RATE / TRIPLETS" : page_ == P_LEN ? "TURN K1: X2 OR /2  THE LOOP REPEATS" : page_ == P_SAVE ? "SAVE AND CLEAR LOOPS: PROJECT MENU ON THE PHONE" : page_ == P_KEY ? "KEYS FOLLOW THE KEY  CHANGE ANY TIME"
                      : "SEL TRACK  PRE BROWSE  ALG ALGORITHM";
     drawText(90, 12, 228, 1, DIM, BLACK, hint, 38);
     needClear_ = false;
@@ -2142,9 +2160,9 @@ void SamplerApp::hero(uint32_t now, const Knobs& k) {
         drawText(101, x0, y0 + 32, 2, PAPER, BLACK, cueActive_ ? "NOTE REPEAT" : "OCT+ + HOLD PLAY", 18);
     } else if (page_ == P_LEN) {   // the loop length in big letters
         char b[32];
-        if (st_.loopSamples > 0) snprintf(b, sizeof b, "%.0f BARS", (double)st_.loopBars); else snprintf(b, sizeof b, "NO LOOP");
+        if (st_.loopSamples > 0) snprintf(b, sizeof b, "%d BARS", gridBars(st_.loopSamples / s_.sampleRate())); else snprintf(b, sizeof b, "NO LOOP");
         drawText(100, x0, y0 + 8, 3, ACCENT, BLACK, b, 9);
-        snprintf(b, sizeof b, "%.1fS  %.0f BPM", st_.loopSamples / (double)SAMPLERATE, st_.bpm * tempoCorrection_);
+        snprintf(b, sizeof b, "%.1fS  %.0f BPM", st_.loopSamples / (double)SAMPLERATE, correctBpm_);
         drawText(101, x0, y0 + 32, 2, PAPER, BLACK, st_.loopSamples > 0 ? b : "REC TO MAKE ONE", 18);
     } else if (page_ == P_ENV) {   // the ADSR curve
         const float sa = 0.08f + 0.5f * x.a, sd = 0.08f + 0.5f * x.d, ss = 0.3f, sr = 0.08f + 0.5f * x.r, tot = sa + sd + ss + sr;

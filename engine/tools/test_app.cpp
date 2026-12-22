@@ -277,15 +277,16 @@ int main() {
             ui.touch(2, 826.f, 163.f, now + 19);
             ui.frame(now + 20);
             CHECK(app.page() == SamplerApp::P_METRO_CORRECT &&
-                  app.knobs()[0].valid && !app.knobs()[1].valid && !app.knobs()[2].valid && app.knobs()[3].valid,
-                  "%s third MET page has correction, wide tap target and decimal knob",
+                  app.knobs()[0].valid && !app.knobs()[1].valid && app.knobs()[2].valid && app.knobs()[3].valid,
+                  "%s third MET page has correction, Tap, Read Track and decimal knob",
                   light ? "LIGHT" : "DARK");
-            bool tapVisible = false, fineVisible = false;
+            bool tapVisible = false, fineVisible = false, readVisible = false;
             for (const auto& op : ui.ops()) if (op.type == UiOp::TEXT) {
                 tapVisible |= op.text == "TAP TEMPO";
+                readVisible |= op.text == "READ TEMPO";
                 fineVisible |= op.text == "DECIMALS";
             }
-            CHECK(tapVisible && fineVisible, "%s TAP TEMPO and DECIMALS are visible", light ? "LIGHT" : "DARK");
+            CHECK(tapVisible && fineVisible && readVisible, "%s TAP TEMPO, READ TEMPO and DECIMALS are visible", light ? "LIGHT" : "DARK");
             const float priorBpm = app.correctedTempoBpm();
             app.setCorrectTempoBpm(120.25f);
             ui.frame(now + 21);
@@ -1035,7 +1036,7 @@ int main() {
         app.setPitchCents(17);
         app.setPitchedTempo(1.10f);
         app.setTempoFlexBpm(134.f);
-        app.setCorrectTempoBpm(147.83f);
+        app.setCorrectTempoBpm(147.83f); app.setReadTempoTrack(15);
         app.exitSequencer();
         run(.20);
         CHECK(app.saveFullProject(0), "Save Full Project starts asynchronous FMP2 snapshot");
@@ -1051,7 +1052,7 @@ int main() {
         app.setSequencerBeats(4);
         app.setPitchSemitones(0); app.setPitchCents(0);
         app.setPitchedTempo(1.f); app.setTempoFlexBpm(120.f);
-        app.setCorrectTempoBpm(120.f);
+        app.setCorrectTempoBpm(120.f); app.setReadTempoTrack(0);
         app.exitSequencer();
         app.setAlgo(5); app.selectScene(0); app.deleteScene(); run(0.25);
         app.loopClear(); run(0.25);
@@ -1073,7 +1074,7 @@ int main() {
               "v5 project restores sequencer meter, steps, bass notes, source and tempo/pitch");
         CHECK(std::fabs(app.sequencerVolume(5) - .37f) < .001f && std::fabs(app.sequencerVolume(2) - 1.24f) < .001f,
               "manual project restores independent sequencer lane gains");
-        CHECK(std::fabs(app.correctedTempoBpm() - 147.83f) < .001f,
+        CHECK(std::fabs(app.correctedTempoBpm() - 147.83f) < .001f && app.readTempoTrack() == 15,
               "full-project save/load preserves hundredth-BPM correction");
         CHECK(app.status().sceneSequencers[2] == 2,
               "full project restores LOOP part D1 -> complete sequencer scene 2");
@@ -1410,7 +1411,7 @@ int main() {
         flex.seek(0.f);
         for (int k = 0; k < (int)(3.0 * SAMPLERATE / 256); ++k)
             flex.process(y.data(), x.data(), 256);
-        CHECK(flex.status().seqStep >= 30 && flex.status().seqStep <= 63,
+        CHECK(flex.status().seqStep >= 23 && flex.status().seqStep <= 25,
               "64/4 sequencer advances across three shorter loop cycles (step %d)",
               flex.status().seqStep);
     }

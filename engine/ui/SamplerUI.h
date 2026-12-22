@@ -51,6 +51,8 @@ private:
     void pageView(Rect r);   // the schematic of the active page in the place of the sample
     void knob(float cx, float cy, SamplerApp::Page page, int idx, bool compact = false);
     void timeline(Rect r);
+    void readTempoButton(Rect r);
+    void timeGrid(Rect r, float duration, float width);
     void key(Rect r, const std::string& label, int icon, bool on, std::function<void()> f, bool hot);
     float loopPos() const;
     void reel(float cx, float cy, float r, float ang);
