@@ -39,6 +39,8 @@ jobs:
           ./engine/build/test_tempo
           make -C engine "$GITHUB_WORKSPACE/engine/build/test_record_clock"
           ./engine/build/test_record_clock
+          make -C engine "$GITHUB_WORKSPACE/engine/build/test_loop_bars"
+          ./engine/build/test_loop_bars
       - name: Test ADB TAR and FMP2 recovery tool
         run: |
           python3 -m py_compile tools/FM1_ADB_Recuperacion_0389.py

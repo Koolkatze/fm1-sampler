@@ -449,7 +449,8 @@ int main() {
       const int before = ledFrames; ledMask = 0; run(1.0); CHECK(ledFrames > before && pageLed(ENVB), "FM-1 LEDs are resent periodically (the firmware may clear them)"); }
     {   // PLAY / STOP: while recording it only ends the recording, the loop plays on; the next press stops the tape (it slows down, not a cut); PLAY runs it up again
       app.selectTrack(0); app.loopClear(); app.transportSet(false); run(0.8);
-      app.loopRecord(); run(0.1); app.playNote(60, true); run(0.15); app.playNote(60, false); app.playNote(64, true); run(0.5); app.playNote(64, false); run(0.3);
+      app.setCorrectTempoBpm(120); app.knobs(SamplerApp::P_METRO_SETTINGS)[0].set(3.f/63.f); run(.08);
+      app.loopRecord(); run(0.1); app.playNote(60, true); run(0.8); app.playNote(60, false); app.playNote(64, true); run(0.9); app.playNote(64, false); run(0.3);
       CHECK(app.status().freeRecording, "a take is recording");
       app.transportPlay(); run(0.3);
       CHECK(!app.status().freeRecording && app.loopExists() && app.status().playing, "PLAY/STOP while recording ends the recording and keeps playing");
@@ -687,11 +688,20 @@ int main() {
         CHECK((app.status().sceneMask & 5u) == 5u &&
               (app.status().sceneTracks[2] & 3u) == 3u,
               "D1 contains tracks 1+2 while C1 preserves only track 1");
+        auto waitScene = [&](int slot) {
+            // Complete the quantized scene switch, not an arbitrary number
+            // of seconds based on the old unconstrained recording duration.
+            run(.08);
+            const int limit = std::max(40, (int)std::ceil(app.status().loopSamples /
+                 (sr * std::max(.01, app.status().gridRate)) / .1) + 10);
+            for (int i = 0; i < limit && (app.status().activeScene != slot ||
+                 app.status().queuedScene >= 0); ++i) run(.1);
+        };
         // Regression: replacing an existing C1 while it is PLAYING must capture
         // new clips from COMPOSE, not recapture the original C1's only track.
         // Preserve D1, the SONG bank, and the independent COMPOSE workspace.
         app.setSongMode(false); run(0.12);
-        app.selectScene(0, true); run(1.15);
+        app.selectScene(0, true); waitScene(0);
         CHECK(app.status().activeScene == 0 && app.status().track_has_clip[0] &&
               !app.status().track_has_clip[1],
               "old C1 is active with only its original first track");
@@ -707,7 +717,7 @@ int main() {
         CHECK(app.status().track_has_clip[0] && app.status().track_has_clip[1],
               "exiting performance keeps both original COMPOSE tracks");
         app.setSongMode(false); run(0.12);
-        app.selectScene(0, true); run(1.15);
+        app.selectScene(0, true); waitScene(0);
         CHECK(app.status().activeScene == 0 && !app.status().track_has_clip[0] &&
               app.status().track_has_clip[1],
               "relaunching overwritten C1 plays NEW T2, not original T1");
@@ -730,7 +740,7 @@ int main() {
         s.loopPeaks(1, baseline1.data(), (int)baseline1.size());
         app.setSongMode(false);   // snapshot composition before the scene bank
         uint8_t c1[3] = {0x90, 36, 100}, d1[3] = {0x90, 38, 100};
-        app.onMidi(c1, 3); run(1.2);
+        app.onMidi(c1, 3); waitScene(0);
         CHECK(app.status().activeScene == 0 && !app.status().track_has_clip[1],
               "pressing Ableton MIDI C1 (36) launches scene C1 without changing D1");
         app.exitPerformanceMode(); run(0.25);
@@ -747,20 +757,20 @@ int main() {
                                                std::fabs(restored1[i] - baseline1[i])));
         CHECK(maxDiff < 1e-5f, "EXIT restores the exact original loop audio (peak diff %.7f)", maxDiff);
         app.setSongMode(false); run(0.06);
-        app.onMidi(d1, 3); run(1.2);
+        app.onMidi(d1, 3); waitScene(2);
         CHECK(app.status().seqScene == 1,
               "launching LOOP part D1 plays selected sequencer scene 2 with its looper clips");
         CHECK(app.status().activeScene == 2 && app.status().track_has_clip[1],
               "pressing Ableton MIDI D1 (38) launches a different loop structure");
         // Scientific C1=24 also launches the C1 scene for alternate controllers.
         uint8_t scientificC1[3] = {0x90, 24, 100};
-        app.onMidi(scientificC1, 3); run(1.1);
+        app.onMidi(scientificC1, 3); waitScene(0);
         CHECK(app.status().activeScene == 0 && app.status().seqScene == -1,
               "switching to LOOP part C1 mutes unselected sequencer scene without deleting D1");
         
         // FM-1 physical first C-scene key uses firmware's 53 offset.
         uint8_t physicalC1[3] = {0x90, 53, 100};
-        app.onMidi(physicalC1, 3); run(1.1);
+        app.onMidi(physicalC1, 3); waitScene(0);
         CHECK(app.status().activeScene == 0, "FM-1 physical first note launches C1");
         app.setSongMode(true);
         app.selectScene(0); app.songAdd();
@@ -804,7 +814,9 @@ int main() {
               "COMPOSE restores original eight-track recording workspace during SONG playback");
         app.setSongMode(true); run(0.06);
         app.playSong(); run(0.12);
-        run(3.4);
+        const int songLimit = std::max(40, (int)std::ceil(3. * compositionLength /
+            (sr * std::max(.01, app.status().gridRate)) / .1) + 20);
+        for (int k = 0; k < songLimit && app.status().songPlaying; ++k) run(.1);
         CHECK(!app.status().songPlaying && !app.status().playing,
               "Song ends after the final scene instead of looping forever");
         run(0.4);
@@ -1357,13 +1369,17 @@ int main() {
         flex.freeRecord(0, true);
         std::vector<float> x(512), y(512);
         double phase = 0.;
-        for (int b = 0; b < 190; ++b) {
-            for (int i = 0; i < 256; ++i) {
+        // Capture a complete 4/4 bar for the frequency-only test: a short
+        // take now correctly contains padding instead of looping early.
+        for (int remaining = SAMPLERATE * 2; remaining > 0;) {
+            const int count = std::min(remaining, 256);
+            for (int i = 0; i < count; ++i) {
                 const float v = 0.33f * std::sin(phase);
                 phase += 2. * M_PI * 220. / SAMPLERATE;
                 x[(size_t)i * 2] = x[(size_t)i * 2 + 1] = v;
             }
-            flex.process(y.data(), x.data(), 256);
+            flex.process(y.data(), x.data(), count);
+            remaining -= count;
         }
         flex.freeRecord(0, false);
         std::fill(x.begin(), x.end(), 0.f);

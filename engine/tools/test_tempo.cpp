@@ -15,12 +15,13 @@ int main() {
     SamplerApp app(s, [](const uint8_t*, size_t){});
     std::array<float, 480 * 2> in{}, out{}; in.fill(.2f);
     auto pump = [&](int n) { for (int i = 0; i < n; ++i) s.process(out.data(), in.data(), 480); };
-    app.setCorrectTempoBpm(110); app.setTempoFlexBpm(137); app.setPitchedTempo(1);
+    app.setCorrectTempoBpm(96); app.setTempoFlexBpm(137); app.setPitchedTempo(1);
     pump(1);
     s.setLoopSource(0); s.freeRecord(15, true); pump(250); // 2.5 seconds = 96 BPM in 4/4
     s.freeRecord(15, false); pump(1);
     CHECK(s.status().track_has_clip[15] && std::fabs(s.status().recordedBpm - 96) < .01f, "recorded track has source BPM 96");
-    CHECK(app.correctedTempoBpm() == 110 && app.tempoFlexBpm() == 137 && s.status().metroBpm == 110, "recording leaves both tempos unchanged");
+    CHECK(app.correctedTempoBpm() == 96 && app.tempoFlexBpm() == 137 && s.status().metroBpm == 96, "recording leaves both tempos unchanged");
+    app.setCorrectTempoBpm(110); pump(1);
     app.setReadTempoTrack(14); CHECK(!app.readTempo() && app.correctedTempoBpm() == 110, "empty track cannot change tempo");
     app.selectMetronome(); app.gotoPage(SamplerApp::P_METRO_CORRECT);
     const uint8_t k3[] = {0xb0, 20, 65}; app.onMidi(k3, sizeof k3);
