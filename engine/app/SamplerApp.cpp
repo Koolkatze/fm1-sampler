@@ -222,7 +222,8 @@ void SamplerApp::tapTempo(uint32_t now) {
     applyCorrectTempo((float)(60000.0 * tempoTapIntervals_.size() / sum));
 }
 void SamplerApp::setTempoFlexBpm(float bpm) {
-    tempoFlexBpm_ = std::max(30.f, std::min(300.f, bpm));
+    if (!std::isfinite(bpm)) return;
+    tempoFlexBpm_ = std::round(std::clamp(bpm, 30.f, 300.f) * 100.f) / 100.f;
     flexEnabled_ = true;
     s_.setMasterBpm(tempoFlexBpm_);
 }
@@ -706,6 +707,20 @@ SamplerApp::Knobs SamplerApp::knobs(Page p) {
         a.norm = cl((correctedTempoBpm() - 30.f) / 270.f); a.valid = true;
         a.step = [this](int d) { setCorrectTempoBpm((std::round(correctedTempoBpm() * 100.f) + (d > 0 ? 10.f : -10.f)) / 100.f); };
         a.set = [this](float v) { setCorrectTempoBpm(std::round((30.f + cl(v) * 270.f) * 10.f) / 10.f); };
+        // The unused K2 on the Correct page edits only the Flex fraction.
+        // Leave the pitch controls on the Tempo page exactly as they were.
+        const int flexCents = std::clamp((int)std::lround(tempoFlexBpm_ * 100.f), 3000, 30000);
+        Knob& flexFine = k[1];
+        flexFine.name = "FLEX DECIMALS"; flexFine.value = fmt("%.2f BPM", tempoFlexBpm_);
+        flexFine.valid = true; flexFine.norm = (flexCents % 100) / 99.f;
+        flexFine.step = [this](int d) {
+            const int c = (int)std::lround(tempoFlexBpm_ * 100.f);
+            setTempoFlexBpm(std::clamp(c + (d > 0 ? 1 : -1), 3000, 30000) / 100.f);
+        };
+        flexFine.set = [this](float v) {
+            const int c = std::clamp((int)std::lround(tempoFlexBpm_ * 100.f), 3000, 30000);
+            setTempoFlexBpm(std::min(30000, (c / 100) * 100 + (int)std::lround(cl(v) * 99.f)) / 100.f);
+        };
         auto& read = k[2];
         read.name = "READ TRACK"; read.value = readTempoTrack_ == kAutoTempoTrack ? (autoReadArmed_ ? "AUTO ARMED" : "AUTO OFF") : "TRACK " + std::to_string(readTempoTrack_ + 1);
         read.valid = read.isChoice = true; read.norm = readTempoTrack_ / float(kAutoTempoTrack);
@@ -756,9 +771,9 @@ SamplerApp::Knobs SamplerApp::knobs(Page p) {
             a.valid = true; a.step = std::move(turn); a.set = std::move(absolute);
             return a;
         };
-        k[0] = dial("TEMPO FLEX", fmt("%.0f BPM", tempoFlexBpm_),
+        k[0] = dial("TEMPO FLEX", fmt("%.2f BPM", tempoFlexBpm_),
                     (tempoFlexBpm_ - 30.f) / 270.f,
-                    [this](int d) { setTempoFlexBpm(tempoFlexBpm_ + (d > 0 ? 1.f : -1.f)); },
+                    [this](int d) { setTempoFlexBpm((std::round(tempoFlexBpm_ * 100.f) + (d > 0 ? 100.f : -100.f)) / 100.f); },
                     [this](float v) { setTempoFlexBpm(30.f + cl(v) * 270.f); });
         k[1] = dial("SEMITONES", fmt("%+.0f ST", (double)pitchSemis_), (pitchSemis_ + 24) / 48.f,
                     [this](int d) { setPitchSemitones(pitchSemis_ + (d > 0 ? 1 : -1)); },
@@ -2164,12 +2179,16 @@ void SamplerApp::draw(uint32_t now) {
         if (!p.valid) { drawText(40 + i * 2, cx, cy, 1, DIM, BLACK, "", 17); drawText(41 + i * 2, cx, cy + 10, 3, PAPER, BLACK, "", 6); rect(60 + i, cx, cy + 38, 102, 3, BLACK); rects_[70 + i] = ~0ull; rect(70 + i, cx, cy + 38, 1, 3, BLACK); continue; }
         snprintf(b, sizeof b, "K%d %s", i + 1, p.name.c_str());
         drawText(40 + i * 2, cx, cy, 1, i == touchedKnob_ && now - touchedAt_ < 1000 ? ACCENT : DIM, BLACK, b, 17);
-        const bool big = p.value.size() <= 6;   // up to 6 characters at scale 3, longer values at scale 2
+        // The small hardware LCD fits six large or nine small characters.
+        // Keep all BPM digits visible rather than truncating the unit.
+        const std::string lcdValue = p.value.size() > 9 && p.value.ends_with(" BPM")
+            ? p.value.substr(0, p.value.size() - 4) : p.value;
+        const bool big = lcdValue.size() <= 6;   // up to 6 characters at scale 3, longer values at scale 2
         const uint16_t vc = p.isChoice ? ACCENT : PAPER;
         static int lastBig[4] = {-1, -1, -1, -1};
         if (lastBig[i] != (int)big) { lastBig[i] = big; rects_[350 + i] = ~0ull; cells_[(size_t)(41 + i * 2)].known = false; }   // the size changed: wipe the old digits
         rect(350 + i, cx, cy + 10, 108, 24, BLACK);
-        if (big) drawText(41 + i * 2, cx, cy + 10, 3, vc, BLACK, p.value, 6); else drawText(41 + i * 2, cx, cy + 14, 2, vc, BLACK, p.value, 9);
+        if (big) drawText(41 + i * 2, cx, cy + 10, 3, vc, BLACK, lcdValue, 6); else drawText(41 + i * 2, cx, cy + 14, 2, vc, BLACK, lcdValue, 9);
         const int bw = std::max(1, (int)(cl(p.norm) * 102));
         static int lastBw[4] = {-1, -1, -1, -1};
         if (bw < lastBw[i] || needClear_) rects_[60 + i] = ~0ull;   // the bar shrank: paint the track again under it
@@ -2178,7 +2197,7 @@ void SamplerApp::draw(uint32_t now) {
         rects_[70 + i] = ~0ull;
         rect(70 + i, cx, cy + 38, bw, 3, ACCENT);
     }
-    const char* hint = metroSelected_ ? (page_ == P_METRO_CORRECT ? "K1: BPM  K3: READ TRACK  K4: DECIMALS" : "SELECT: METRONOME PAGE  K1..K4: EDIT") : sequencerMode_ ? "16 WHITE: STEPS  8 BLACK: TRACKS  K1: PAGE" : mic_ == 1 ? (page_ == P_SAVE ? "K4 = TRIGGER LEVEL  LINE = THRESHOLD" : "K1 = TRIGGER LEVEL  LINE = THRESHOLD") : mic_ == 2 ? "RECORDING  K1 ON LOOP PAGE STOPS"  : page_ == P_CUE ? "OCT+ + OCT- MENU   K1 RATE / TRIPLETS" : page_ == P_LEN ? "TURN K1: X2 OR /2  THE LOOP REPEATS" : page_ == P_SAVE ? "SAVE AND CLEAR LOOPS: PROJECT MENU ON THE PHONE" : page_ == P_KEY ? "KEYS FOLLOW THE KEY  CHANGE ANY TIME"
+    const char* hint = metroSelected_ ? (page_ == P_METRO_CORRECT ? "K1 BPM  K2 FLEX .01  K3 READ  K4 BPM .01" : "SELECT: METRONOME PAGE  K1..K4: EDIT") : sequencerMode_ ? "16 WHITE: STEPS  8 BLACK: TRACKS  K1: PAGE" : mic_ == 1 ? (page_ == P_SAVE ? "K4 = TRIGGER LEVEL  LINE = THRESHOLD" : "K1 = TRIGGER LEVEL  LINE = THRESHOLD") : mic_ == 2 ? "RECORDING  K1 ON LOOP PAGE STOPS"  : page_ == P_CUE ? "OCT+ + OCT- MENU   K1 RATE / TRIPLETS" : page_ == P_LEN ? "TURN K1: X2 OR /2  THE LOOP REPEATS" : page_ == P_SAVE ? "SAVE AND CLEAR LOOPS: PROJECT MENU ON THE PHONE" : page_ == P_KEY ? "KEYS FOLLOW THE KEY  CHANGE ANY TIME"
                      : "SEL TRACK  PRE BROWSE  ALG ALGORITHM";
     drawText(90, 12, 228, 1, DIM, BLACK, hint, 38);
     needClear_ = false;

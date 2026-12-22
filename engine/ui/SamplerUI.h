@@ -53,6 +53,7 @@ private:
     void knob(float cx, float cy, SamplerApp::Page page, int idx, bool compact = false);
     void timeline(Rect r);
     void readTempoButton(Rect r);
+    void tapFlexTempoButton(Rect r);
     void timeGrid(Rect r, float duration, float width);
     void key(Rect r, const std::string& label, int icon, bool on, std::function<void()> f, bool hot);
     float loopPos() const;

@@ -106,6 +106,29 @@ void SamplerUI::readTempoButton(Rect r) {
     tap({cx, split, r.w / 2, r.y + r.h - split}, [this] { app_.setReadTempoTrack(app_.readTempoTrack() + 1); });
 }
 
+// Preserve the TAP action in K2's cell, with a separate fine Flex control
+// underneath. Neither hitting the arrows nor turning K2 reads/taps the clock.
+void SamplerUI::tapFlexTempoButton(Rect r) {
+    const float cx = r.x + r.w / 2, split = r.y + r.h * .46f;
+    const float lower = r.y + r.h - split;
+    const auto fine = app_.knobs(SamplerApp::P_METRO_CORRECT)[1];
+    rrect(r, R_CONTROL, SURFACE);
+    stroke(r, R_CONTROL, ACCENT, 1);
+    text(cx, r.y + (split - r.y) / 2, std::min(12.f, (r.w - 6) / 6.5f),
+         ACCENT, "TAP TEMPO", 1, true);
+    line(r.x + 3, split, r.x + r.w - 3, split, OUTLINE, 1);
+    text(cx, split + lower * .27f, std::min(9.f, (r.w - 6) / 8.5f),
+         DIM, "FLEX DECIMALS", 1, true);
+    text(cx, split + lower * .72f, std::min(10.f, r.w / 8.5f), TEXT,
+         fine.value.substr(0, fine.value.find(' ')), 1, true);
+    const float edge = r.w * .19f;
+    text(r.x + edge / 2, split + lower * .72f, 11, ACCENT, "<", 1, true);
+    text(r.x + r.w - edge / 2, split + lower * .72f, 11, ACCENT, ">", 1, true);
+    tap({r.x, r.y, r.w, split - r.y}, [this] { app_.tapTempo(now_); });
+    tap({r.x, split, r.w / 2, lower}, [this] { app_.knobs(SamplerApp::P_METRO_CORRECT)[1].step(-1); });
+    tap({cx, split, r.w / 2, lower}, [this] { app_.knobs(SamplerApp::P_METRO_CORRECT)[1].step(1); });
+}
+
 // ---- frame ----
 void SamplerUI::frame(uint32_t now) {
     now_ = now;
@@ -495,6 +518,15 @@ void SamplerUI::knob(float cx, float cy, SamplerApp::Page page, int idx, bool co
     Rect hr{cx - 46 * scale, cy - R - 8 * scale, 92 * scale, 2 * R + 80 * scale};
     hit(hr, [this, n](float, float y) { dragY_ = y; dragV_ = n; },
         [this, page, idx](float, float y) { app_.knobs(page)[(size_t)idx].set(clamp01(dragV_ + (dragY_ - y) / 110.f)); });
+    if (idx == 0 && (page == SamplerApp::P_TEMPO || page == SamplerApp::P_METRO_TEMPO)) {
+        // Fine touch controls in the same ring cell, including the sequencer
+        // overlay. The center remains the normal coarse/absolute dial.
+        const float side = 20 * scale, offset = 37 * scale;
+        button({cx - offset - side / 2, cy - side / 2, side, side}, "-", false,
+               [this] { app_.knobs(SamplerApp::P_METRO_CORRECT)[1].step(-1); }, 12 * scale, true);
+        button({cx + offset - side / 2, cy - side / 2, side, side}, "+", false,
+               [this] { app_.knobs(SamplerApp::P_METRO_CORRECT)[1].step(1); }, 12 * scale, true);
+    }
 }
 
 // The tape loop: one closed ribbon over two wheels; it runs once round per loop. Without a loop it stands still.
@@ -875,8 +907,7 @@ void SamplerUI::deck(Rect r) {
     if (app_.metronomeSelected() && app_.page() == SamplerApp::P_METRO_CORRECT) {
         const float cell = w0 / 4.f;
         knob(x0 + cell * .5f, knobY, app_.page(), 0);
-        button({x0 + cell + 4, 189, cell - 8, 85}, "TAP TEMPO", false,
-               [this] { app_.tapTempo(now_); }, 12, true);
+        tapFlexTempoButton({x0 + cell + 4, 189, cell - 8, 85});
         readTempoButton({x0 + cell * 2.f + 4, 189, cell - 8, 85});
         knob(x0 + cell * 3.5f, knobY, app_.page(), 3);
     } else {
@@ -1176,8 +1207,7 @@ void SamplerUI::pagePanel(Rect r) {
     if (app_.metronomeSelected() && app_.page() == SamplerApp::P_METRO_CORRECT) {
         const float cy = r.y + 80, cell = r.w / 4.f;
         knob(r.x + cell * .5f, cy, app_.page(), 0, true);
-        button({r.x + cell + 3, cy - 30, cell - 6, 75}, "TAP TEMPO", false,
-               [this] { app_.tapTempo(now_); }, 10, true);
+        tapFlexTempoButton({r.x + cell + 3, cy - 30, cell - 6, 75});
         readTempoButton({r.x + cell * 2.f + 3, cy - 30, cell - 6, 75});
         knob(r.x + cell * 3.5f, cy, app_.page(), 3, true);
         return;

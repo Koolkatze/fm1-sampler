@@ -1065,7 +1065,7 @@ int main() {
         app.setPitchSemitones(-3);
         app.setPitchCents(17);
         app.setPitchedTempo(1.10f);
-        app.setTempoFlexBpm(134.f);
+        app.setTempoFlexBpm(134.37f);
         app.setCorrectTempoBpm(147.83f); app.setReadTempoTrack(15);
         app.exitSequencer();
         run(.20);
@@ -1100,7 +1100,7 @@ int main() {
               app.sequencerSoundName(5) == seqName &&
               app.pitchSemitones() == -3 && app.pitchCents() == 17 &&
               std::fabs(app.pitchedTempo() - 1.10f) < .001f &&
-              std::fabs(app.tempoFlexBpm() - 134.f) < .1f,
+              std::fabs(app.tempoFlexBpm() - 134.37f) < .001f,
               "v5 project restores sequencer meter, steps, bass notes, source and tempo/pitch");
         CHECK(std::fabs(app.sequencerVolume(5) - .37f) < .001f && std::fabs(app.sequencerVolume(2) - 1.24f) < .001f,
               "manual project restores independent sequencer lane gains");
