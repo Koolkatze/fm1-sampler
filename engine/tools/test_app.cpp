@@ -290,16 +290,17 @@ int main() {
             ui.touch(2, 826.f, 163.f, now + 19);
             ui.frame(now + 20);
             CHECK(app.page() == SamplerApp::P_METRO_CORRECT &&
-                  app.knobs()[0].valid && !app.knobs()[1].valid && app.knobs()[2].valid && app.knobs()[3].valid,
-                  "%s third MET page has correction, Tap, Read Track and decimal knob",
+                  app.knobs()[0].valid && app.knobs()[1].valid && app.knobs()[2].valid && app.knobs()[3].valid,
+                  "%s third MET page has correction, Flex decimals, Read Track and decimal knob",
                   light ? "LIGHT" : "DARK");
-            bool tapVisible = false, fineVisible = false, readVisible = false;
+            bool tapVisible = false, fineVisible = false, readVisible = false, flexVisible = false;
             for (const auto& op : ui.ops()) if (op.type == UiOp::TEXT) {
                 tapVisible |= op.text == "TAP TEMPO";
                 readVisible |= op.text == "READ TEMPO";
                 fineVisible |= op.text == "DECIMALS";
+                flexVisible |= op.text == "FLEX DECIMALS";
             }
-            CHECK(tapVisible && fineVisible && readVisible, "%s TAP TEMPO, READ TEMPO and DECIMALS are visible", light ? "LIGHT" : "DARK");
+            CHECK(tapVisible && fineVisible && readVisible && flexVisible, "%s TAP TEMPO, READ TEMPO and both decimal controls are visible", light ? "LIGHT" : "DARK");
             const float priorBpm = app.correctedTempoBpm();
             app.setCorrectTempoBpm(120.25f);
             ui.frame(now + 21);
