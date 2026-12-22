@@ -81,7 +81,9 @@ public:
     void setCorrectTempoBpm(float bpm);
     void tapTempo(uint32_t nowMs);
     int readTempoTrack() const { return readTempoTrack_; }
-    void setReadTempoTrack(int track) { readTempoTrack_ = std::clamp(track, 0, kTracks - 1); }
+    static constexpr int kAutoTempoTrack = kTracks;
+    void setReadTempoTrack(int track);
+    bool autoReadArmed() const { return autoReadArmed_; }
     bool readTempo();
     double gridBarSeconds() const { return 60.0 * metroBeats_ / correctBpm_; }
     int gridBeats() const { return metroBeats_; }
@@ -157,8 +159,13 @@ public:
     bool cueModifierHeld() const { return !!(held_ & (1u << OCT_UP)); }
     bool octDownModifierHeld() const { return !!(held_ & (1u << OCT_DOWN)); }
     bool cueActive() const { return cueActive_; }
-    bool recordingNow() const { bool r = st_.freeRecording || st_.freeArmed; for (int t = 0; t < kTracks; t++) r |= st_.track_clip_rec[t]; return r; }
+    bool recordingNow() const { bool r = st_.recordPending || st_.freeRecording || st_.freeArmed; for (int t = 0; t < kTracks; t++) r |= st_.track_clip_rec[t]; return r; }
     void endRecording();                          // PLAY / STOP while recording: the take ends, the loop keeps playing
+    bool countInEnabled() const { return countInEnabled_; }
+    void toggleRecordCountIn();
+    void recordButton(bool down, uint32_t now);
+    void updateRecordHold(uint32_t now);
+    void cancelRecordHold() { recHeld_ = false; recLong_ = false; }
     void loopRecord();                            // REC: arm / end the first take, or toggle overdub once a loop exists
     void lenAction(bool dbl);
     void seek(float fraction) { s_.seek(fraction); }
@@ -290,6 +297,10 @@ private:
     float metroSwing_ = 0.f, metroVolume_ = 0.7f;
     float correctBpm_ = 120.f;
     int readTempoTrack_ = 0;
+    bool autoReadArmed_ = false, countInEnabled_ = false;
+    uint64_t autoReadSeen_ = 0;
+    bool recHeld_ = false, recLong_ = false;
+    uint32_t recDownAt_ = 0;
     bool flexEnabled_ = false;
     uint32_t lastTempoTap_ = 0;
     bool haveTempoTap_ = false;

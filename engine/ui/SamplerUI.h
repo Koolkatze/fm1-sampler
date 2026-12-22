@@ -37,6 +37,7 @@ private:
     void endClip();
     void hit(Rect r, std::function<void(float, float)> down, std::function<void(float, float)> move = nullptr, std::function<void()> up = nullptr);
     void tap(Rect r, std::function<void()> f);
+    void recordHit(Rect r);
     std::string fit(const std::string& s, float width, float size) const;
     void button(Rect r, const std::string& label, bool on, std::function<void()> f, float size = 11, bool accent = false);
 

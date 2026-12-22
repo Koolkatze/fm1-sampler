@@ -78,11 +78,11 @@ public class Backend {
         };
         am.registerAudioDeviceCallback(audioCallback, main);
         ticker = new Thread(() -> {
-            long t0 = SystemClock.uptimeMillis();
             long lastRestart = 0;
             while (running) {
                 try {
-                    byte[] out = Native.tick(engine, SystemClock.uptimeMillis() - t0);
+                    // Match SamplerView touch/frame timestamps for physical and touch long presses.
+                    byte[] out = Native.tick(engine, SystemClock.uptimeMillis());
                     send(out);
                     Native.uiLink(engine, fromFm1 != null, usbAudioId != 0);
                     // MONITOR modes require the phone mix on its own speaker;

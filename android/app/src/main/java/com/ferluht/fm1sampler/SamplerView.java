@@ -86,7 +86,7 @@ public class SamplerView extends View {
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (pictureInPicture) return true;
         int act = e.getActionMasked();
-        int a = act == MotionEvent.ACTION_DOWN ? 0 : act == MotionEvent.ACTION_MOVE ? 1 : (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) ? 2 : -1;
+        int a = act == MotionEvent.ACTION_DOWN ? 0 : act == MotionEvent.ACTION_MOVE ? 1 : act == MotionEvent.ACTION_UP ? 2 : act == MotionEvent.ACTION_CANCEL ? 3 : -1;
         if (a < 0) return super.onTouchEvent(e);
         Native.uiTouch(h, a, e.getX() / d, e.getY() / d, SystemClock.uptimeMillis());
         return true;

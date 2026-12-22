@@ -183,7 +183,20 @@ void SamplerApp::setCorrectTempoBpm(float bpm) {
 int SamplerApp::gridBars(double seconds) const {
     return seconds > 0 ? std::max(1, (int)std::ceil(seconds / gridBarSeconds() - 1e-6)) : 0;
 }
+void SamplerApp::setReadTempoTrack(int track) {
+    const int next = std::clamp(track, 0, kAutoTempoTrack);
+    if (next != kAutoTempoTrack && autoReadArmed_) {
+        autoReadArmed_ = false; s_.setAutoReadTempo(false);
+    }
+    readTempoTrack_ = next;
+}
 bool SamplerApp::readTempo() {
+    if (readTempoTrack_ == kAutoTempoTrack) {
+        autoReadArmed_ = !autoReadArmed_;
+        s_.setAutoReadTempo(autoReadArmed_);
+        say(autoReadArmed_ ? "AUTO ARMED - NEXT FINISHED TAKE" : "AUTO DISARMED");
+        return true;
+    }
     const auto st = s_.status();
     if (!st.track_has_clip[readTempoTrack_] || st.track_clip_rec[readTempoTrack_] ||
         st.freeRecording || st.freeArmed || !std::isfinite(st.recordedBpm) || st.recordedBpm <= 0.f) {
@@ -525,6 +538,7 @@ void SamplerApp::setScale(int scale, int root, int octave, int mode) {
 void SamplerApp::selectMetronome() {
     if (padEditing()) return;
     if (metroSelected_) return;
+    if (st_.recordPending) s_.cancelPendingRecord();
     if (st_.track_clip_rec[track_]) s_.clipRecord(track_, false);
     metroSelected_ = true;
     page_ = P_METRO_TEMPO;
@@ -533,6 +547,7 @@ void SamplerApp::selectTrack(int t) {
     if (padEditing() && !padTrackWritable(t)) { say("TRACK IN USE BY PROJECT"); return; }
     if (t < 0 || t >= kTracks) { selectMetronome(); return; }
     if (t == track_ && !metroSelected_) return;
+    if (st_.recordPending) s_.cancelPendingRecord();
     metroSelected_ = false;
     if (page_ == P_METRO_TEMPO || page_ == P_METRO_SETTINGS || page_ == P_METRO_CORRECT) page_ = P_HOME;
     if (st_.track_clip_rec[track_]) s_.clipRecord(track_, false);   // an overdub belongs to the track it was started on
@@ -680,7 +695,7 @@ SamplerApp::Knobs SamplerApp::knobs(Page p) {
         k[0] = len;
         k[1] = act("DUPLICATE", "TURN: X2", true);
         k[2] = act("HALVE", "TURN: /2", false);
-        Knob b; b.name = "BARS / BPM"; b.valid = true; b.isChoice = true; b.value = std::to_string(gridBars(st_.loopSamples / s_.sampleRate())) + " / " + fmt("%.0f", correctBpm_); b.step = [](int) {}; b.set = [](float) {};
+        Knob b; b.name = "BARS / BPM"; b.valid = true; b.isChoice = true; b.value = std::to_string(gridBars(st_.loopSamples / s_.sampleRate() / std::max(.001, st_.gridRate))) + " / " + fmt("%.0f", correctBpm_); b.step = [](int) {}; b.set = [](float) {};
         k[3] = b;
         break;
     }
@@ -692,10 +707,10 @@ SamplerApp::Knobs SamplerApp::knobs(Page p) {
         a.step = [this](int d) { setCorrectTempoBpm((std::round(correctedTempoBpm() * 100.f) + (d > 0 ? 10.f : -10.f)) / 100.f); };
         a.set = [this](float v) { setCorrectTempoBpm(std::round((30.f + cl(v) * 270.f) * 10.f) / 10.f); };
         auto& read = k[2];
-        read.name = "READ TRACK"; read.value = "TRACK " + std::to_string(readTempoTrack_ + 1);
-        read.valid = read.isChoice = true; read.norm = readTempoTrack_ / float(kTracks - 1);
+        read.name = "READ TRACK"; read.value = readTempoTrack_ == kAutoTempoTrack ? (autoReadArmed_ ? "AUTO ARMED" : "AUTO OFF") : "TRACK " + std::to_string(readTempoTrack_ + 1);
+        read.valid = read.isChoice = true; read.norm = readTempoTrack_ / float(kAutoTempoTrack);
         read.step = [this](int d) { setReadTempoTrack(readTempoTrack_ + (d > 0 ? 1 : -1)); };
-        read.set = [this](float v) { setReadTempoTrack((int)std::lround(cl(v) * (kTracks - 1))); };
+        read.set = [this](float v) { setReadTempoTrack((int)std::lround(cl(v) * kAutoTempoTrack)); };
         // K4 changes hundredths independently. Using integer hundredths avoids
         // repeated float additions and keeps the displayed and edited value aligned.
         const int cents = std::clamp((int)std::lround(correctedTempoBpm() * 100.f), 3000, 30000);
@@ -1104,6 +1119,7 @@ bool SamplerApp::saveProjectSnapshot(int slot, bool force) {
     m.tempoBpm = tempoFlexBpm_; m.pitchedTempo = pitchedTempo_;
     m.tempoCorrection = correctBpm_ / std::max(1.f, tempoFlexBpm_ * pitchedTempo_);
     m.correctBpm = correctBpm_; m.flexEnabled = flexEnabled_; m.readTempoTrack = (uint8_t)readTempoTrack_;
+    m.tempoReserved[0] = countInEnabled_ ? 1 : 0; // v11 reserved byte, old projects default OFF
     m.pitchSemis = pitchSemis_; m.pitchCents = pitchCents_;
     for (int t = 0; t < kSeqTracks; ++t) {
         std::snprintf(m.seqSampleNames[(size_t)t].data(),
@@ -1220,6 +1236,8 @@ void SamplerApp::applyLoadedProject(const Session::LoadedProject& project) {
     const float savedFlex = !oldProject && std::isfinite(m.tempoBpm) ? cl(m.tempoBpm, 30.f, 300.f) : 120.f;
     const float savedPitch = !oldProject && std::isfinite(m.pitchedTempo) ? cl(m.pitchedTempo, .25f, 2.f) : 1.f;
     flexEnabled_ = v11Project ? m.flexEnabled != 0 : !oldProject;
+    autoReadArmed_ = false; s_.setAutoReadTempo(false); autoReadSeen_ = s_.status().autoReadSerial;
+    countInEnabled_ = v11Project && m.tempoReserved[0] == 1;
     setReadTempoTrack(v11Project ? m.readTempoTrack : 0);
     setCorrectTempoBpm(v11Project && std::isfinite(m.correctBpm) ? m.correctBpm : savedFlex * savedPitch * oldCorrection);
     applyMetronome();
@@ -1425,6 +1443,7 @@ void SamplerApp::tickRecovery(uint32_t now) {
 
 // ---- looper, recorder ----
 void SamplerApp::endRecording() {
+    if (st_.recordPending) { s_.cancelPendingRecord(); say("RECORD CANCELLED"); }
     if (st_.freeArmed || st_.freeRecording) { s_.freeRecord(track_, false); say(st_.freeArmed && !st_.freeRecording ? "CANCELLED" : "LOOP SET"); }
     for (int t = 0; t < kTracks; t++) if (st_.track_clip_rec[t]) s_.clipRecord(t, false);
 }
@@ -1468,18 +1487,48 @@ void SamplerApp::cueHold(bool down) {
         s_.setCue(true, cueDivision_);
     }
 }
+void SamplerApp::toggleRecordCountIn() {
+    countInEnabled_ = !countInEnabled_;
+    // Preserve REC/PLAY+REC and headphones routing. Only OFF needs waking.
+    if (countInEnabled_ && (metroMode_ == 2 || metroMode_ == 5)) {
+        metroMode_ = metroMode_ == 5 ? 4 : 1;
+        applyMetronome();
+    }
+    lastLed_ = ~0ull;
+    say(countInEnabled_ ? "REC: 1 BAR COUNT-IN ON" : "REC: COUNT-IN OFF");
+}
+void SamplerApp::recordButton(bool down, uint32_t now) {
+    if (down) {
+        if (recHeld_) return;
+        recHeld_ = true; recLong_ = false; recDownAt_ = now;
+    } else {
+        if (!recHeld_) return;
+        updateRecordHold(now);
+        const bool shortTap = !recLong_;
+        recHeld_ = false; recLong_ = false;
+        if (shortTap) loopRecord();
+    }
+}
+void SamplerApp::updateRecordHold(uint32_t now) {
+    if (recHeld_ && !recLong_ && (int32_t)(now - recDownAt_) >= 650) {
+        recLong_ = true; toggleRecordCountIn();
+    }
+}
 void SamplerApp::loopRecord() {
     if (metroSelected_ || !padTrackWritable(track_)) { say("SELECT A FREE LOOP TRACK TO RECORD"); return; }
-    if (st_.songPlaying) { say("STOP SONG BEFORE RECORDING"); return; }
-    if (st_.freeArmed || st_.freeRecording) { s_.freeRecord(track_, false); say("LOOP SET"); return; }
-    if (!padEditing() && !loopAny_ && !st_.track_clip_rec[track_]) {   // a clean looper: arm the first take, it starts with the first note (or sound) and sets the loop length
-        s_.freeRecord(track_, true);
-        say(loopSrc_ ? "PLAY A KEY TO START" : "WAITING FOR SOUND");
-        return;
+    const auto status = s_.status();
+    if (status.songPlaying) { say("STOP SONG BEFORE RECORDING"); return; }
+    if (countInEnabled_ && (metroMode_ == 2 || metroMode_ == 5)) {
+        metroMode_ = metroMode_ == 5 ? 4 : 1;
+        applyMetronome();
     }
-    if (!st_.playing) s_.play(true);
-    s_.clipRecord(track_, !st_.track_clip_rec[track_]);
-    say(st_.track_clip_rec[track_] ? "OVERDUB OFF" : "OVERDUB");
+    s_.requestLoopRecord(track_, countInEnabled_);
+    if (status.recordPending) say("RECORD CANCELLED");
+    else if (status.freeArmed || status.freeRecording || status.track_clip_rec[track_]) say("RECORDING FINISHED");
+    else if (!status.playing && countInEnabled_) say("COUNT-IN: ONE BAR");
+    else if (status.playing) say("REC ARMED: NEXT BAR");
+    else if (status.loopSamples <= 0) say(loopSrc_ ? "PLAY A KEY TO START" : "WAITING FOR SOUND");
+    else say("RECORD FROM DOWNBEAT");
 }
 void SamplerApp::lenAction(bool dbl) { if (padEditing()) { say("PAD LENGTH LOCKED"); return; }   // loop x2 (the content repeats) or /2; guarded so a dragged slider does not double it again and again
     if (st_.loopSamples <= 0 || nowMs_ - lenAt_ < 300) return;
@@ -1518,10 +1567,12 @@ void SamplerApp::micSample() { if (!padTrackWritable(track_)) return;
 }
 std::string SamplerApp::loopText() const {
     if (st_.freeArmed) return loopSrc_ ? "PLAY A KEY TO START" : "WAITING FOR SOUND";
+    if (st_.recordCountIn) return "COUNT-IN " + std::to_string(std::max(1, (int)std::ceil(st_.recordBeatsRemaining))) + " BEATS";
+    if (st_.recordPending) return "REC ARMED - NEXT BAR";
     if (st_.freeRecording) return fmt("RECORDING %.1fS", st_.freeSeconds);
     if (st_.track_clip_rec[track_]) return "OVERDUB";
     if (!loopAny_) return "LOOP EMPTY";
-    return fmt("LOOP %.0fBPM ", correctBpm_) + std::to_string(gridBars(st_.loopSamples / s_.sampleRate())) + (gridBars(st_.loopSamples / s_.sampleRate()) == 1 ? " BAR" : " BARS");
+    return fmt("LOOP %.0fBPM ", correctBpm_) + std::to_string(gridBars(st_.loopSamples / s_.sampleRate() / std::max(.001, st_.gridRate))) + (gridBars(st_.loopSamples / s_.sampleRate() / std::max(.001, st_.gridRate)) == 1 ? " BAR" : " BARS");
 }
 void SamplerApp::keyEvent(int raw, bool down, int velocity) {   // MIDI scene bank in LOOP mode; ordinary keyboard elsewhere
     if (raw < 0 || raw > 127) return;
@@ -1607,6 +1658,7 @@ void SamplerApp::onMidiDisconnected() {
     if (cueSelect_) page_ = cueReturnPage_;
     cueSelect_ = false;
     held_ = 0;
+    cancelRecordHold();
     playModified_ = false;
     octUpAt_ = 0;
     for (int raw = 0; raw < 128; ++raw) {
@@ -1773,6 +1825,7 @@ void SamplerApp::button(int b, bool down) {
         }
         return;
     }
+    if (b == REC) { recordButton(down, nowMs_); return; }
     if (b == SAVE) {   // metronome never enters a sample save page
         if (down) page_ = metroSelected_ ? P_METRO_SETTINGS : P_SAVE;
         return;
@@ -1789,7 +1842,6 @@ void SamplerApp::button(int b, bool down) {
     case EDIT: page_ = P_MIX; break;
     case GLO: page_ = P_KEY; break;
     case SEL: page_ = metroSelected_ ? (page_ == P_METRO_TEMPO ? P_METRO_SETTINGS : page_ == P_METRO_SETTINGS ? P_METRO_CORRECT : P_METRO_TEMPO) : P_LEN; break;
-    case REC: loopRecord(); break;
     default: break;
     }
 }
@@ -1835,9 +1887,17 @@ void SamplerApp::encoder(int i, int delta) {
 // ---- tick ----
 void SamplerApp::tick(uint32_t now) {
     nowMs_ = now;
+    updateRecordHold(now);
     if (fwDirty_) { fwDirty_ = false; sysex(6, {7, (uint8_t)scale_.root, (uint8_t)(scale_.octave + 3), (uint8_t)scale_.mode}, true); }
     if (repaintAt_ && now >= repaintAt_) { repaintAt_ = repaintAt_ + 2500 < now + 2500 && repaintCount_++ < 1 ? now + 2500 : 0; needClear_ = true; }
     st_ = s_.status();
+    if (st_.autoReadSerial != autoReadSeen_) {
+        autoReadSeen_ = st_.autoReadSerial;
+        autoReadArmed_ = false;
+        correctBpm_ = st_.autoReadBpm; // already applied at the exact audio callback
+        haveTempoTap_ = false; tempoTapIntervals_.clear();
+        say("AUTO T" + std::to_string(st_.autoReadTrack + 1) + ": " + fmt("%.2f BPM", correctBpm_));
+    }
     // Clock/transport phase are captured from the audio thread, never
     // calculated from the UI ticker's wall clock. Send a superseding sync
     // packet at most ten times per second (SysEx control task is not an ISR).
@@ -1851,7 +1911,7 @@ void SamplerApp::tick(uint32_t now) {
                    (uint8_t)std::clamp((int)std::lround(st_.metroSwing * 100), 0, 100),
                    (uint8_t)std::clamp((int)std::lround(st_.metroVolume * 100), 0, 100),
                    // STOP disables the click, not the USB music DAC. Mode 5 is private MON silence.
-                   (uint8_t)(!st_.playing ? (st_.metroMode >= 3 ? 5 : 2) : std::clamp(st_.metroMode, 0, 5)),
+                   (uint8_t)(!st_.playing && !st_.recordCountIn ? (st_.metroMode >= 3 ? 5 : 2) : std::clamp(st_.metroMode, 0, 5)),
                    (uint8_t)beat, (uint8_t)(frac >> 7), (uint8_t)(frac & 127),
                    (uint8_t)(st_.metroRecording ? 1 : 0)}, true, 1100);
     }
@@ -2012,7 +2072,8 @@ void SamplerApp::leds() {
     } else {
     if (st_.playing) m |= 1ull << PLAY;
     if (st_.freeRecording || (!metroSelected_ && st_.track_clip_rec[track_]) || mic_ == 2) { if (blinkFast) m |= 1ull << REC; }
-    else if (st_.freeArmed || mic_ == 1) { if (blinkSlow) m |= 1ull << REC; }
+    else if (st_.recordPending || st_.freeArmed || mic_ == 1) { if (blinkSlow) m |= 1ull << REC; }
+    else if (countInEnabled_) { if ((nowMs_ % 1000) < 170) m |= 1ull << REC; }
     else if (loopAny_) m |= 1ull << REC;
     // keys follow the tonality: the keyboard stays chromatic, only the keys that belong to the scale light, the root of each octave blinks slowly;
     // with the scale OFF only the root keys light. A sounding key goes dark.
@@ -2160,7 +2221,7 @@ void SamplerApp::hero(uint32_t now, const Knobs& k) {
         drawText(101, x0, y0 + 32, 2, PAPER, BLACK, cueActive_ ? "NOTE REPEAT" : "OCT+ + HOLD PLAY", 18);
     } else if (page_ == P_LEN) {   // the loop length in big letters
         char b[32];
-        if (st_.loopSamples > 0) snprintf(b, sizeof b, "%d BARS", gridBars(st_.loopSamples / s_.sampleRate())); else snprintf(b, sizeof b, "NO LOOP");
+        if (st_.loopSamples > 0) snprintf(b, sizeof b, "%d BARS", gridBars(st_.loopSamples / s_.sampleRate() / std::max(.001, st_.gridRate))); else snprintf(b, sizeof b, "NO LOOP");
         drawText(100, x0, y0 + 8, 3, ACCENT, BLACK, b, 9);
         snprintf(b, sizeof b, "%.1fS  %.0f BPM", st_.loopSamples / (double)SAMPLERATE, correctBpm_);
         drawText(101, x0, y0 + 32, 2, PAPER, BLACK, st_.loopSamples > 0 ? b : "REC TO MAKE ONE", 18);

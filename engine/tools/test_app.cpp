@@ -351,6 +351,7 @@ int main() {
     { size_t m = all.size(); app.playNote(60, true); app.playNote(64, true); app.playNote(67, true); run(1.5); app.playNote(60, false); app.playNote(64, false); app.playNote(67, false); run(0.3); CHECK(rmsFrom(m) > 0.002, "arp sounds (rms %.4f)", rmsFrom(m)); }
     for (int i = 0; i < 12; i++) enc(2, -1); run(0.2);
     // loop: free take, speed, overdub, save
+    app.transportSet(false); run(.8);
     btn(SamplerApp::REC); run(0.1);
     int seq[] = {60, 64, 67, 72}; for (int n : seq) { app.playNote(n, true); run(0.3); app.playNote(n, false); run(0.1); }
     btn(SamplerApp::REC); run(0.5);
@@ -358,7 +359,9 @@ int main() {
     size_t m = all.size(); run(2.0); CHECK(rmsFrom(m) > 0.003, "loop plays back (rms %.4f)", rmsFrom(m));
     btn(SamplerApp::SEQ); enc(2, -10); run(0.1); m = all.size(); run(2.0); CHECK(rmsFrom(m) > 0.001 && app.status().clipPos[0] >= 0.f, "loop at half speed plays (pos %.2f)", app.status().clipPos[0]);
     enc(2, 10); run(0.2);
-    btn(SamplerApp::REC); run(0.1); app.playNote(55, true); run(0.3); app.playNote(55, false); run(2.0); btn(SamplerApp::REC); run(0.2);
+    btn(SamplerApp::REC);
+    for (int i = 0; i < 80 && !app.status().track_clip_rec[0]; ++i) run(.1);
+    app.playNote(55, true); run(0.3); app.playNote(55, false); run(2.0); btn(SamplerApp::REC); run(0.2);
     CHECK(!app.status().track_clip_rec[0], "overdub ended");
     { app.selectTrack(0); app.setAlgo(4); run(0.3); app.playNote(60, true); run(0.8); CHECK(app.status().voiceN[0] > 3, "granular: every grain is reported (%d)", app.status().voiceN[0]); app.playNote(60, false); run(0.5); app.setAlgo(0); run(0.2); }
     { const double L = app.status().loopSamples; btn(SamplerApp::SEL); enc(2, 1); run(0.3);
@@ -445,7 +448,7 @@ int main() {
       btn(ENVB); run(0.6); CHECK(fx1 && pageLed(ENVB) && !pageLed(FXB), "FM-1 LEDs: pressing another page button moves the light (ENV lit, FX dark)");
       const int before = ledFrames; ledMask = 0; run(1.0); CHECK(ledFrames > before && pageLed(ENVB), "FM-1 LEDs are resent periodically (the firmware may clear them)"); }
     {   // PLAY / STOP: while recording it only ends the recording, the loop plays on; the next press stops the tape (it slows down, not a cut); PLAY runs it up again
-      app.selectTrack(0); app.loopClear(); run(0.3);
+      app.selectTrack(0); app.loopClear(); app.transportSet(false); run(0.8);
       app.loopRecord(); run(0.1); app.playNote(60, true); run(0.15); app.playNote(60, false); app.playNote(64, true); run(0.5); app.playNote(64, false); run(0.3);
       CHECK(app.status().freeRecording, "a take is recording");
       app.transportPlay(); run(0.3);
@@ -655,7 +658,7 @@ int main() {
       app.transportSet(true); run(0.15);
       app.loopClear(); run(0.3); }
     {   // Live C1/D1 scenes, independent track groups, ordered song, persistence and light/dark UI.
-        app.selectTrack(0); app.loopClear(); run(0.2);
+        app.selectTrack(0); app.loopClear(); app.transportSet(false); run(0.8);
         app.loopRecord(); run(0.08);
         app.playNote(60, true); run(0.75); app.playNote(60, false); run(0.18);
         app.loopRecord(); run(0.25);
@@ -664,7 +667,9 @@ int main() {
         CHECK((app.status().sceneMask & 1u) && app.status().sceneTracks[0] == 1u,
               "C1 contains exactly track 1 (mask %u)", (unsigned)app.status().sceneTracks[0]);
         // Build a different pack: add a second loop while track 1 is already sounding.
-        app.selectTrack(1); app.loopRecord(); run(0.15);
+        app.selectTrack(1); app.loopRecord();
+        for (int i = 0; i < 80 && !app.status().track_clip_rec[1]; ++i) run(.1);
+        CHECK(app.status().track_clip_rec[1], "overdub starts on next downbeat");
         app.playNote(65, true); run(0.4); app.playNote(65, false); run(0.25);
         app.loopRecord(); run(0.18);
         // Each LOOP part may select one WHOLE sequencer scene, alongside looper clips.
@@ -1282,7 +1287,7 @@ int main() {
       app.selectTrack(5); app.setAlgo(0); run(0.2); app.autoTune(); run(0.2); CHECK(app.tuned(5), "autoTune marks the track tuned"); app.autoTune(); CHECK(!app.tuned(5), "...and a second tap resets it");
       app.setAlgo(2); app.autoTune(); CHECK(!app.tuned(5), "no auto-tune in LOOPED mode"); app.setAlgo(0); app.selectTrack(0); }
     {   // scrubbing the timeline with a finger: smooth, forward and backward, no clicks; the tape returns to speed when the finger lifts
-      app.selectTrack(0); app.loopRecord(); run(0.1); app.playNote(60, true); run(0.8); app.playNote(60, false); app.playNote(67, true); run(0.8); app.playNote(67, false); run(0.2);
+      app.selectTrack(0); app.transportSet(false); run(.8); app.loopRecord(); run(0.1); app.playNote(60, true); run(0.8); app.playNote(60, false); app.playNote(67, true); run(0.8); app.playNote(67, false); run(0.2);
       app.transportPlay(); run(0.6);
       auto maxStep = [&](size_t m0) { float mx = 0; for (size_t i = m0 + 2; i < all.size(); i += 2) mx = std::max(mx, std::fabs(all[i] - all[i - 2])); return mx; };
       CHECK(app.loopExists() && app.status().playing, "a loop plays (for the scrub test)");
@@ -1299,7 +1304,7 @@ int main() {
       CHECK(!app.status().playing && std::fabs(app.status().clipPos[0] - 0.6f) < 0.06f, "scrubbing a stopped tape moves it, it stays stopped afterwards (%.3f -> %.3f)", ps, app.status().clipPos[0]);
       app.loopClear(); run(0.3); }
     {   // the first take can be drawn while it is recorded
-      app.selectTrack(0); app.loopClear(); run(0.3); app.loopRecord(); run(0.1); app.playNote(60, true); run(0.8); app.playNote(60, false); run(0.3);
+      app.selectTrack(0); app.loopClear(); app.transportSet(false); run(.8); app.loopRecord(); run(0.1); app.playNote(60, true); run(0.8); app.playNote(60, false); run(0.3);
       float fp[64]; const int fn = s.freePeaks(fp, 64); float fm = 0; for (int i = 0; i < fn; i++) fm = std::max(fm, fp[i]);
       CHECK(app.status().freeRecording && fn >= 15 && fm > 0.05f, "the first take has peaks while recording (%d bins, max %.3f)", fn, fm);
       app.loopRecord(); run(0.3); app.loopClear(); run(0.3); }

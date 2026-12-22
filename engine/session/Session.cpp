@@ -123,7 +123,7 @@ struct Session::Impl {
         std::shared_ptr<std::vector<float>> flexSource;
         std::shared_ptr<const std::vector<float>> flexAudio;
         float flexBpm = 0.f, flexSourceBpm = 0.f, flexPitch = 0.f;
-        bool clipHas = false, clipRec = false;
+        bool clipHas = false, clipRec = false, recWrote = false;
         bool recPrevOk = false; double recPrevCp = 0; float recPrevL = 0, recPrevR = 0;   // tape-speed recording: previous write position and input
         std::atomic<float> peak{0.f};
         explicit Track(int sr) : tape(sr) {}
@@ -311,6 +311,16 @@ struct Session::Impl {
     std::atomic<float> a_recordedBpm{0.f};
     std::atomic<float> a_metroSwing{0.f}, a_metroVolume{.7f}, a_metroPhase{0.f}, a_metroBpm{120.f};
     std::atomic<bool> a_metroRecording{false};
+    int pendingRecord = -1;
+    bool recordCountIn = false;
+    double recordWaitBeats = 0.;
+    std::atomic<int> a_pendingRecord{-1};
+    std::atomic<bool> a_recordCountIn{false}, a_autoReadArmed{false};
+    std::atomic<float> a_recordWait{0.f}, a_autoReadBpm{0.f};
+    std::atomic<uint64_t> a_autoReadSerial{0};
+    std::atomic<int> a_autoReadTrack{-1};
+    bool autoReadArmed = false;
+    std::atomic<double> a_gridRate{1.}, a_gridOriginBeat{0.};
     double pos = 0; int32_t loopSamples = 0;
     std::atomic<float> tapeSpeed{1.f}; double tapePos = 0;   // ONE tape pointer for every loop clip, so they never drift apart
     // CUE / beat repeat uses a separate read head. The original transport runs underneath
@@ -656,8 +666,7 @@ struct Session::Impl {
         bpm = tempoFlexOverride ? tempoFlexReference : saved.tempo;
         a_bpm = tempoFlexReference * pitchedTempo;
         pos = saved.pos; tapePos = saved.tapePos; rate = saved.rate;
-        seqPhase = std::fmod(std::max(0., pos) * correctBpm * 4.0 / (60.0 * sr),
-                             (double)(seqBeats * 4));
+        alignGridToPosition();
         seqLastStep = -1;
         playing = saved.playing; stopping = saved.stopping;
         activeScene = -1; a_activeScene = -1;
@@ -728,6 +737,7 @@ struct Session::Impl {
         return s; // COW; subsequent loop overdubs cannot change this audio snapshot
     }
     void installProject(ProjectSnapshot&& s) {
+        cancelPending(); autoReadArmed = false; a_autoReadArmed = false;
         freeRec = freeArmed = sampling = armedWait = false;
         a_free = a_freeArmed = false; a_sampleState = 0;
         cueActive = false; cueMix = 0.f;
@@ -736,10 +746,8 @@ struct Session::Impl {
         loopSamples = c.samples; loopBars = c.bars; bpm = tempoFlexOverride ? tempoFlexReference : c.tempo;
         clipReferenceBpm = c.tempo;
         pos = c.pos; tapePos = c.tapePos; rate = c.rate;
-        seqPhase = std::fmod(std::max(0., pos) * correctBpm * 4.0 / (60.0 * sr),
-                             (double)(seqBeats * 4));
+        alignGridToPosition();
         seqLastStep = -1;
-        metroPosition = std::fmod(seqPhase / 4.0, (double)metroBeats);
         metroClickAge = sr;
         playing = c.playing; stopping = c.stopping;
         for (int t = 0; t < kTracks; ++t) {
@@ -778,6 +786,8 @@ struct Session::Impl {
         activateSequencer(s.active >= 0 && scenes[(size_t)s.active].seqScene
             ? (int)scenes[(size_t)s.active].seqScene - 1
             : seqPerformance ? -1 : seqEditScene);
+        alignGridToPosition();
+        seqLastStep = -1;
         pendingAt = s.pendingAt; songPlaying = s.songPlaying; songStep = s.songStep;
         sceneFadeFrames = std::max(1, sr / 180);
         updateSceneMask();
@@ -909,18 +919,118 @@ struct Session::Impl {
     }
     void liveNote(int ti, int note, int vel) {
         Track& t = *tracks[ti];
-        if (freeArmed && ti == freeTrack && loopSrc == 1 && vel > 0) { freeArmed = false; a_freeArmed = false; freeRec = true; playing = true; pos = 0; }   // the take starts with the first note
+        if (freeArmed && ti == freeTrack && loopSrc == 1 && vel > 0) { beginFreeRecording(true); }   // the first note establishes beat one
         if (t.arpOn) { if (vel) t.arp.noteOn(note); else t.arp.noteOff(note); }
         else t.pending.push_back({note, vel});
     }
 
+    double gridRate() const {
+        if (freeRec || loopSamples <= 0) return 1.;
+        return std::max(.001, (double)tapeSpeed.load() * pitchedTempo *
+                        std::clamp((double)bpm / std::max(30.f, clipReferenceBpm), .10, 10.));
+    }
+    void alignGridToPosition() {
+        const double beat = std::max(0., pos) * correctBpm / (60.0 * sr * gridRate());
+        seqPhase = std::fmod(beat * 4., (double)(seqBeats * 4));
+        seqLastStep = (int)seqPhase;
+        metroPosition = std::fmod(beat, (double)metroBeats);
+    }
+    void setGridBpm(float value) {
+        correctBpm = std::clamp(value, 30.f, 300.f); a_metroBpm = correctBpm;
+        if ((loopSamples > 0 || freeRec) && !recordCountIn) alignGridToPosition();
+        if (pendingRecord >= 0 && !recordCountIn) recordWaitBeats =
+            metroPosition < 1e-8 ? 0. : metroBeats - metroPosition;
+    }
+    void finishAutoRead(int track) {
+        if (!autoReadArmed || !std::isfinite(clipReferenceBpm) || clipReferenceBpm <= 0.f) return;
+        autoReadArmed = false; a_autoReadArmed = false;
+        setGridBpm(clipReferenceBpm);
+        a_autoReadTrack = track; a_autoReadBpm = correctBpm;
+        ++a_autoReadSerial;
+    }
+    void cancelPending() {
+        pendingRecord = -1; recordCountIn = false; recordWaitBeats = 0.;
+        a_pendingRecord = -1; a_recordCountIn = false; a_recordWait = 0;
+    }
+    void beginFreeRecording(bool resetSequence) {
+        freeArmed = false; a_freeArmed = false; freeRec = true; playing = true;
+        stopping = false; rate = 1.; pos = tapePos = 0.;
+        freeMeter = metroBeats; freeGridBpm = correctBpm;
+        metroPosition = 0.; metroClickAge = 0; metroClickAccent = true;
+        if (resetSequence) { seqPhase = 0.; seqLastStep = -1; }
+    }
+    void startOverdub(int track) {
+        auto& tr = *tracks[(size_t)track];
+        if (padEdit >= 0 && !(padWritable & (1u << track))) return;
+        if (!tr.clip.unique()) tr.clip = std::make_shared<std::vector<float>>(*tr.clip);
+        tr.clipRec = true; tr.recWrote = false; tr.recPrevOk = false;
+        ++flexTicket; a_flexPending = false;
+    }
+    void finishOverdub(int track) {
+        auto& tr = *tracks[(size_t)track];
+        const bool finished = tr.clipRec && tr.recWrote && tr.clipHas;
+        tr.clipRec = false; tr.recWrote = false; tr.recPrevOk = false;
+        savePadTrack(track); refreshLoopProcessing();
+        if (finished) finishAutoRead(track);
+    }
+    // STOP recordings resume on the nearest DOWNBEAT in source coordinates.
+    void snapStoppedRecordHead() {
+        if (loopSamples <= 0) { pos = tapePos = 0.; return; }
+        const double bar = 60. * metroBeats * sr * gridRate() / correctBpm;
+        const double target = std::round(pos / bar) * bar;
+        pos = tapePos = target >= loopSamples ? 0. : std::max(0., target);
+        alignGridToPosition();
+    }
+    void startPendingRecord() {
+        if (pendingRecord < 0) return;
+        const int track = pendingRecord;
+        const bool fromStop = recordCountIn || !playing || stopping;
+        cancelPending();
+        if (loopSamples <= 0) {
+            freeStart(track, false);
+            beginFreeRecording(fromStop);
+        } else {
+            if (fromStop) snapStoppedRecordHead();
+            playing = true; stopping = false; rate = 1.;
+            scrubActive = scrubTail = false; cueActive = false; cueMix = 0.f;
+            metroPosition = 0.; metroClickAge = 0; metroClickAccent = true;
+            if (fromStop) seqLastStep = -1;
+            startOverdub(track);
+        }
+    }
+    void requestRecord(int track, bool countIn) {
+        if (pendingRecord >= 0) { cancelPending(); return; }
+        if (freeRec || freeArmed) { freeStop(); return; }
+        if (tracks[(size_t)track]->clipRec) { finishOverdub(track); return; }
+        if (songPlaying || (padEdit >= 0 && !(padWritable & (1u << track)))) return;
+        const bool fromStop = !playing || stopping;
+        if (fromStop && !countIn && loopSamples <= 0) {
+            // With no running transport the first sound IS the downbeat.
+            freeStart(track); return;
+        }
+        pendingRecord = track;
+        if (fromStop) {
+            playing = stopping = false;
+            snapStoppedRecordHead();
+            metroPosition = 0.; metroClickAge = 0; metroClickAccent = true;
+            recordCountIn = countIn;
+            recordWaitBeats = countIn ? metroBeats : 0.;
+        } else {
+            // Never play a count-in over running music; wait only until the
+            // next existing downbeat, using the audio sample clock.
+            recordCountIn = false;
+            recordWaitBeats = metroPosition < 1e-8 ? 0. : metroBeats - metroPosition;
+        }
+        if (recordWaitBeats <= 1e-8) startPendingRecord();
+    }
+
     // ---- free take ----
-    void freeStart(int track) {
-        for (auto& t : tracks) { releaseAll(*t); t->clip = std::make_shared<std::vector<float>>(); t->clipHas = false; t->clipRec = false; }
+    void freeStart(int track, bool releaseVoices = true) {
+        for (auto& t : tracks) { if (releaseVoices) releaseAll(*t); t->clip = std::make_shared<std::vector<float>>(); t->clipHas = false; t->clipRec = false; }
         loopSamples = 0; a_loop = 0;
         freeArmed = true; a_freeArmed = true; freeRec = false; freeTrack = track; freeMeter = metroBeats; freeGridBpm = correctBpm;
         freeBuf.clear(); freeBuf.reserve((size_t)sr * 2 * 30);
-        freeN = 0; freeAcc = 0; freeCnt = 0;
+        freeN = 0; freeAcc = 0; freeCnt = 0; a_freeSec = 0.f;
         pos = 0; playing = false;
     }
     void freeStop() {
@@ -948,6 +1058,7 @@ struct Session::Impl {
         freeBuf = {};
         pos = 0; tapePos = 0;
         refreshLoopProcessing();
+        if (ft.clipHas) finishAutoRead(freeTrack);
     }
     void clearIfEmpty() {
         for (auto& t : tracks) if (t->clipHas) return;
@@ -1075,7 +1186,7 @@ struct Session::Impl {
             float ip = 0;
             for (int i = 0; i < n * 2; i++) ip = std::max(ip, std::fabs(in[i]));
             a_inPeak.store(std::max(ip, a_inPeak.load() * 0.9f));
-            if (freeArmed && loopSrc == 0 && ip > micThr.load()) { freeArmed = false; a_freeArmed = false; freeRec = true; playing = true; pos = 0; }   // first sound: the take starts
+            if (freeArmed && loopSrc == 0 && ip > micThr.load()) { beginFreeRecording(true); }   // first sound establishes beat one
             if (freeRec && loopSrc == 0) freeBuf.insert(freeBuf.end(), in, in + n * 2);
             if (sampling || armedWait) captureMono(in, n);
         }
@@ -1277,7 +1388,7 @@ struct Session::Impl {
                             c[2 * k1] += il * w * fr; c[2 * k1 + 1] += ir * w * fr;
                             t.recPrevOk = false;
                         }
-                        t.clipHas = true;
+                        t.clipHas = true; t.recWrote = true;
                     } else t.recPrevOk = false;
                 }
             }
@@ -1360,11 +1471,11 @@ struct Session::Impl {
         // Quarter-note clock is continuous even in silence, so changing click
         // mode does not restart the beat grid. Swing delays alternate clicks
         // by up to half a beat while the transport BPM stays unchanged.
-        const bool metroRec = freeRec || freeArmed || sampling || armedWait ||
+        const bool metroRec = recordCountIn || freeRec || freeArmed || sampling || armedWait ||
             std::any_of(tracks.begin(), tracks.end(), [](const auto& track) { return track->clipRec; });
         a_metroRecording = metroRec;
-        const bool metroRunning = playing && !stopping;
-        const bool metroActive = metroRunning && (metroMode == 0 || metroMode == 3 ||
+        const bool metroRunning = recordCountIn || (playing && !stopping);
+        const bool metroActive = metroRunning && (recordCountIn || metroMode == 0 || metroMode == 3 ||
             ((metroMode == 1 || metroMode == 4) && metroRec));
         if (!metroRunning) { metroClickAge = sr; }
         const bool metroPhone = metroActive && metroMode < 3 && !offlineRender;
@@ -1438,6 +1549,11 @@ void Session::process(float* out, const float* in, int frames) {
     d->run.clear();
     for (int done = 0; done < frames;) {
         int n = std::min(kBlock, frames - done);
+        if (d->pendingRecord >= 0 && d->recordWaitBeats <= 1e-8) d->startPendingRecord();
+        const bool waitingRecord = d->pendingRecord >= 0;
+        const double beatStep = d->correctBpm / (60. * d->sr);
+        if (waitingRecord) n = std::max(1, std::min(n,
+            (int)std::ceil(d->recordWaitBeats / beatStep - 1e-7)));
         const bool timeline = d->playing && !d->stopping && !d->freeRec && d->loopSamples > 0;
         const double sourceRate = d->tapeSpeed.load() * d->pitchedTempo *
             (timeline ? std::max(.10, std::min(10.0,
@@ -1454,6 +1570,10 @@ void Session::process(float* out, const float* in, int frames) {
         const double oldPos = d->pos;
         d->block(out + 2 * done, in ? in + 2 * done : nullptr, n);
         done += n;
+        if (waitingRecord && d->pendingRecord >= 0) {
+            d->recordWaitBeats -= n * beatStep;
+            if (d->recordWaitBeats <= 1e-8) d->startPendingRecord();
+        }
         const bool wrapped = timeline && d->pos + 0.51 < oldPos;
         if (timeline && d->songPlaying && d->loopSamples > 0 &&
             wrapped) {
@@ -1472,6 +1592,18 @@ void Session::process(float* out, const float* in, int frames) {
         }
     }
     d->a_pos = d->pos; d->a_playing = d->playing && !d->stopping; d->a_free = d->freeRec;
+    d->a_metroPhase = (float)d->metroPosition;
+    d->a_pendingRecord = d->pendingRecord; d->a_recordCountIn = d->recordCountIn;
+    d->a_recordWait = (float)std::max(0., d->recordWaitBeats);
+    const double sourceRate = d->gridRate();
+    d->a_gridRate = sourceRate;
+    // The waveform is in source coordinates, while the click is in real
+    // audio time. Translate the grid so its beat crossing equals the click.
+    double origin = d->metroPosition - d->pos * d->correctBpm / (60. * d->sr * sourceRate);
+    origin = std::fmod(origin, (double)d->metroBeats);
+    if (origin < 0.) origin += d->metroBeats;
+    if (origin < 1e-7 || d->metroBeats - origin < 1e-7) origin = 0.;
+    d->a_gridOriginBeat = origin;
     uint32_t cm = 0, rm = 0;
     for (int i = 0; i < kTracks; i++) { cm |= (uint32_t)d->tracks[(size_t)i]->clipHas << i; rm |= (uint32_t)d->tracks[(size_t)i]->clipRec << i; }
     d->a_recordedBpm = d->loopSamples > 0 ? d->clipReferenceBpm : 0.f;
@@ -1490,13 +1622,14 @@ void Session::process(float* out, const float* in, int frames) {
 void Session::play(bool on) {
     d->post([this, on] {
         if (!on) {
+            d->cancelPending();
             if (d->freeRec || d->freeArmed) d->freeStop();
             d->songPlaying = false; d->pendingScene = -1;
             if (d->playing) d->stopping = true;   // the tape slows down to standstill (block() ends it: playing = false, notes released)
         } else {
+            if (d->recordCountIn) return; // count-in owns transport until next downbeat
             d->stopping = false;
             if (!d->playing) {
-                d->metroPosition = std::fmod(d->seqPhase / 4.0, (double)d->metroBeats);
                 d->metroClickAge = 0;
                 d->metroClickAccent = (int)d->metroPosition == 0;
                 d->playing = true; d->rate = d->loopSamples > 0 ? 0.0 : 1.0;
@@ -1604,15 +1737,7 @@ void Session::setMasterBpm(float value, bool enabled) {
 void Session::setCorrectBpm(float value) {
     if (!std::isfinite(value)) return;
     value = std::clamp(value, 30.f, 300.f);
-    d->post([this, value] {
-        d->correctBpm = value; d->a_metroBpm = value;
-        if (d->loopSamples > 0) {
-            const double beat = d->pos * value / (60.0 * d->sr);
-            d->seqPhase = std::fmod(beat * 4.0, (double)(d->seqBeats * 4));
-            d->seqLastStep = (int)d->seqPhase;
-            d->metroPosition = std::fmod(beat, (double)d->metroBeats);
-        }
-    });
+    d->post([this, value] { d->setGridBpm(value); });
 }
 void Session::setGlobalPitch(float semis, float cents) {
     if (!std::isfinite(semis) || !std::isfinite(cents)) return;
@@ -1632,8 +1757,10 @@ void Session::setMetronome(int beats, float swing, float volume, int mode) {
     mode = std::max(0, std::min(5, mode));
     d->post([this, beats, swing, volume, mode] {
         if (d->metroBeats != beats) {
-            const double beat = d->loopSamples > 0 ? d->pos * d->correctBpm / (60.0 * d->sr) : d->metroPosition;
+            const double beat = (d->loopSamples > 0 || d->freeRec) ? d->pos * d->correctBpm / (60.0 * d->sr * d->gridRate()) : d->metroPosition;
             d->metroPosition = std::fmod(beat, (double)beats);
+            if (d->recordCountIn) { d->metroPosition = 0.; d->metroClickAge = 0; d->metroClickAccent = true; d->recordWaitBeats = beats; }
+            else if (d->pendingRecord >= 0) d->recordWaitBeats = d->metroPosition < 1e-8 ? 0. : beats - d->metroPosition;
         }
         d->metroBeats = beats; d->metroSwing = swing;
         d->metroVolume = volume; d->metroMode = mode;
@@ -1721,24 +1848,25 @@ void Session::setDelay(float sec, float fb) { d->post([=] {
 void Session::setRetLevel(int w, float v) { d->post([=] { d->ret[w & 1] = clampf(v, 0.f, 1.5f); }); }
 
 // ---- looper ----
+void Session::requestLoopRecord(int t, bool countIn) {
+    if (t >= 0 && t < kTracks) d->post([this, t, countIn] { d->requestRecord(t, countIn); });
+}
+void Session::cancelPendingRecord() { d->post([this] { d->cancelPending(); }); }
+void Session::setAutoReadTempo(bool armed) {
+    d->post([this, armed] { d->autoReadArmed = armed; d->a_autoReadArmed = armed; });
+}
 void Session::freeRecord(int t, bool on) { if (t >= 0 && t < kTracks) d->post([=] { if (on) { if (d->padEdit < 0) d->freeStart(t); } else d->freeStop(); }); }
 void Session::clipRecord(int t, bool on) {
     if (t < 0 || t >= kTracks) return;
     d->post([this, t, on] {
-        auto& tr = *d->tracks[(size_t)t];
-        if (on && d->padEdit >= 0 && !(d->padWritable & (1u << t))) return;
-        if (on && !tr.clip.unique())
-            tr.clip = std::make_shared<std::vector<float>>(*tr.clip);
-        tr.clipRec = on;
-        if (on) { ++d->flexTicket; d->a_flexPending = false; }
-        else { d->savePadTrack(t); d->refreshLoopProcessing(); }
+        if (on) d->startOverdub(t); else d->finishOverdub(t);
     });
 }
 void Session::clipClear(int t) {
-    if (t >= 0 && t < kTracks) d->post([=] { if (d->padEdit >= 0) return; auto& tr = *d->tracks[(size_t)t]; tr.clipRec = false; tr.clip = std::make_shared<std::vector<float>>(); tr.clipHas = false; d->clearIfEmpty(); d->refreshLoopProcessing(); });
+    if (t >= 0 && t < kTracks) d->post([=] { if (d->padEdit >= 0) return; if (d->pendingRecord == t) d->cancelPending(); auto& tr = *d->tracks[(size_t)t]; tr.clipRec = false; tr.clip = std::make_shared<std::vector<float>>(); tr.clipHas = false; d->clearIfEmpty(); d->refreshLoopProcessing(); });
 }
 void Session::clipClearAll() {
-    d->post([this] { if (d->padEdit >= 0) return; for (auto& t : d->tracks) { t->clipRec = false; t->clip = std::make_shared<std::vector<float>>(); t->clipHas = false; } d->clearIfEmpty(); d->refreshLoopProcessing(); });
+    d->post([this] { if (d->padEdit >= 0) return; d->cancelPending(); for (auto& t : d->tracks) { t->clipRec = false; t->clip = std::make_shared<std::vector<float>>(); t->clipHas = false; } d->clearIfEmpty(); d->refreshLoopProcessing(); });
 }
 void Session::loopDouble() {
     d->post([this] {
@@ -1785,10 +1913,10 @@ void Session::seek(float f) {
         if (d->loopSamples <= 0 || d->freeRec) return;
         const double p = clampf(f, 0.f, 0.9999f) * d->loopSamples;
         d->pos = p; d->tapePos = p;
-        d->seqPhase = std::fmod(p * d->correctBpm * 4.0 / (60.0 * d->sr),
-                                 (double)(d->seqBeats * 4));
+        d->alignGridToPosition();
         d->seqLastStep = -1;
-        d->metroPosition = std::fmod(d->seqPhase / 4.0, (double)d->metroBeats);
+        if (d->pendingRecord >= 0 && !d->recordCountIn)
+            d->recordWaitBeats = d->metroPosition < 1e-8 ? 0. : d->metroBeats - d->metroPosition;
         d->metroClickAge = d->sr;
     });
 }
@@ -2921,6 +3049,11 @@ Session::Status Session::status() const {
     s.metroVolume = d->a_metroVolume; s.metroMode = d->a_metroMode;
     s.metroPhase = d->a_metroPhase; s.metroBpm = d->a_metroBpm;
     s.metroRecording = d->a_metroRecording;
+    s.pendingRecordTrack = d->a_pendingRecord; s.recordPending = s.pendingRecordTrack >= 0;
+    s.recordCountIn = d->a_recordCountIn; s.recordBeatsRemaining = d->a_recordWait;
+    s.autoReadArmed = d->a_autoReadArmed; s.autoReadSerial = d->a_autoReadSerial;
+    s.autoReadTrack = d->a_autoReadTrack; s.autoReadBpm = d->a_autoReadBpm;
+    s.gridRate = d->a_gridRate; s.gridOriginBeat = d->a_gridOriginBeat;
     s.flexProcessing = d->a_flexPending;
     s.master_peak = d->a_master; s.cpu_permille = d->a_cpu;
     const uint32_t cm = d->a_clip_mask, rm = d->a_cliprec_mask;

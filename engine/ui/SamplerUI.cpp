@@ -56,19 +56,24 @@ void SamplerUI::clip(Rect r) { UiOp o; o.type = UiOp::CLIP; o.f[0] = r.x; o.f[1]
 void SamplerUI::endClip() { UiOp o; o.type = UiOp::ENDCLIP; ops_.push_back(o); }
 void SamplerUI::hit(Rect r, std::function<void(float, float)> d, std::function<void(float, float)> m, std::function<void()> u) { hits_.push_back({r, std::move(d), std::move(m), std::move(u)}); }
 void SamplerUI::tap(Rect r, std::function<void()> f) { hit(r, [f](float, float) { f(); }); }
+void SamplerUI::recordHit(Rect r) {
+    hit(r, [this](float, float) { app_.recordButton(true, now_); }, nullptr,
+        [this] { app_.recordButton(false, now_); });
+}
 std::string SamplerUI::fit(const std::string& s, float width, float size) const {
     const size_t maxc = (size_t)std::max(1.f, width / (size * 0.60f));
     return s.size() <= maxc ? s : s.substr(0, maxc > 1 ? maxc - 1 : 1) + "\xE2\x80\xA6";
 }
 void SamplerUI::touch(int action, float x, float y, uint32_t now) {
     now_ = now;
-    if (app_.recoveryTransition()) { haveActive_ = false; return; }
+    if (app_.recoveryTransition()) { haveActive_ = false; app_.cancelRecordHold(); return; }
     if (action == 0) {
         haveActive_ = false;
         for (size_t i = hits_.size(); i-- > 0;) if (hits_[i].r.has(x, y)) { active_ = hits_[i]; haveActive_ = true; if (active_.down) active_.down(x, y); break; }
     } else if (action == 1) {
         if (haveActive_ && active_.move) active_.move(x, y);
     } else if (haveActive_) {
+        if (action == 3) app_.cancelRecordHold();
         if (active_.up) active_.up();
         haveActive_ = false;
     }
@@ -85,12 +90,14 @@ void SamplerUI::button(Rect r, const std::string& label, bool on, std::function<
 void SamplerUI::readTempoButton(Rect r) {
     const float cx = r.x + r.w / 2, split = r.y + r.h * .57f;
     const float labelSize = std::min(12.f, (r.w - 6) / 6.5f);
-    rrect(r, R_CONTROL, SURFACE);
-    stroke(r, R_CONTROL, ACCENT, 1);
-    text(cx, r.y + (split - r.y) / 2, labelSize, ACCENT, "READ TEMPO", 1, true);
+    const bool autoMode = app_.readTempoTrack() == SamplerApp::kAutoTempoTrack;
+    const bool autoArmed = autoMode && app_.autoReadArmed();
+    rrect(r, R_CONTROL, autoArmed ? ACCENT : SURFACE);
+    stroke(r, R_CONTROL, ACCENT, autoArmed ? 2 : 1);
+    text(cx, r.y + (split - r.y) / 2, labelSize, autoArmed ? ON_ACCENT : ACCENT, "READ TEMPO", 1, true);
     line(r.x + 3, split, r.x + r.w - 3, split, OUTLINE, 1);
-    text(cx, split + (r.y + r.h - split) / 2, std::min(10.f, r.w / 9.f), TEXT,
-         "TRK " + std::to_string(app_.readTempoTrack() + 1), 1, true);
+    text(cx, split + (r.y + r.h - split) / 2, std::min(9.f, r.w / 12.f), autoArmed ? ON_ACCENT : TEXT,
+         autoMode ? (autoArmed ? "AUTO ON" : "AUTO OFF") : "TRK " + std::to_string(app_.readTempoTrack() + 1), 1, true);
     const float edge = r.w * .24f;
     text(r.x + edge / 2, split + (r.y + r.h - split) / 2, 11, ACCENT, "<", 1, true);
     text(r.x + r.w - edge / 2, split + (r.y + r.h - split) / 2, 11, ACCENT, ">", 1, true);
@@ -102,6 +109,7 @@ void SamplerUI::readTempoButton(Rect r) {
 // ---- frame ----
 void SamplerUI::frame(uint32_t now) {
     now_ = now;
+    app_.updateRecordHold(now);
     // Physical HOME closes any overlay or sample editor, even if the
     // native parameter page was already HOME before the button was pressed.
     if (seenHomeNavigation_ != app_.homeNavigationSerial()) {
@@ -188,12 +196,14 @@ void SamplerUI::topBar(Rect r) {
     x += 52;
     // REC: arms the first take on a clean looper, overdub afterwards
     Rect rc{x, 6, 86, r.h - 12};
-    const bool recOn = st_.freeRecording || st_.track_clip_rec[app_.track()], armed = st_.freeArmed;
+    const bool recOn = st_.freeRecording || st_.track_clip_rec[app_.track()], armed = st_.freeArmed || st_.recordPending;
     rrect(rc, R_CONTROL, recOn ? ACCENT : RAISED);
-    if (armed) stroke(rc, R_CONTROL, ACCENT, 2);
+    if (armed || app_.countInEnabled()) stroke(rc, R_CONTROL, ACCENT, 2);
     circle(rc.x + 18, cy, 6, recOn ? ON_ACCENT : ACCENT);
-    text(rc.x + 28, cy, 9.5f, recOn ? ON_ACCENT : TEXT, app_.loopExists() ? "OVERDUB" : "REC", 0, true);
-    tap(rc, [this] { app_.loopRecord(); });
+    if (app_.countInEnabled()) circle(rc.x + 18, cy, 3.2f, recOn ? ACCENT : RAISED);
+    text(rc.x + 28, cy, 9.5f, recOn ? ON_ACCENT : TEXT,
+         app_.countInEnabled() ? "REC 1 BAR" : app_.loopExists() ? "OVERDUB" : "REC", 0, true);
+    recordHit(rc);
     x += 94;
     button({x, 6, 56, r.h - 12}, "SAVE", false, [this] { app_.requestName(1); }, 11);
     x += 62;
@@ -372,7 +382,7 @@ void SamplerUI::pageView(Rect r) {
         text(w.x + 8, cy + 16, 10, kDim, "K1: STRAIGHT / TRIPLET   OCT+ + PLAY: REPEAT", 0, false);
         break; }
     case P::P_LEN: {   // the loop as bars: one block per bar with its beats, the orange playhead
-        const double seconds = st_.loopSamples / app_.session().sampleRate();
+        const double seconds = st_.loopSamples / app_.session().sampleRate() / std::max(.001, st_.gridRate);
         const int bars = app_.gridBars(seconds);
         head = bars > 0 ? std::to_string(bars) + (bars == 1 ? " BAR  " : " BARS  ") + num("%.0f BPM", app_.correctedTempoBpm()) : "NO LOOP";
         const float bh = 44;
@@ -555,26 +565,38 @@ float SamplerUI::loopPos() const {
     return st_.track_has_clip[t] ? st_.clipPos[t] : (float)(st_.pos / st_.loopSamples);
 }
 
-// Grid lines are anchored to unprocessed recording seconds, not the current
-// loop count or tape/Flex rate. The final measure may be incomplete.
+// The engine publishes phase + source rate for the same audio clock as
+// the click. Convert its beat coordinates back onto the recording waveform.
+// A partial loop wrap may shift the grid, but never changes the BPM or click.
 void SamplerUI::timeGrid(Rect r, float duration, float width) {
     if (duration <= 0 || width <= 0) return;
-    const double beatPx = width * 60.0 / (app_.correctedTempoBpm() * duration);
-    const double barPx = beatPx * app_.gridBeats();
+    const double sourceRate = std::max(.001, st_.gridRate);
+    const double beats = duration * std::max(30.f, st_.metroBpm) / (60. * sourceRate);
+    const double beatPx = width / beats;
+    const int meter = std::max(1, st_.metroBeats);
+    const double barPx = beatPx * meter;
+    double phase = st_.recordCountIn ? 0. : std::fmod(st_.gridOriginBeat, (double)meter);
+    if (phase < 1e-5 || meter - phase < 1e-5) phase = 0.;
+    const double firstBar = phase == 0. ? 0. : meter - phase;
     int stride = 1;
     while (barPx * stride < 30) stride *= 2;
-    const int bars = app_.gridBars(duration);
-    for (int b = 0; b < bars; b += stride) {
-        const float x = r.x + b * barPx;
+    if (phase != 0.) text(r.x + 4, r.y + 8, 9, kDim, "1", 0, true);
+    for (int b = 0; firstBar + b * (double)meter < beats; b += stride) {
+        const float x = r.x + (firstBar + b * meter) * beatPx;
         if (x + 2 >= r.x + width) break;
         rrect({x, r.y + 22, 1.5f, r.h - 24}, 0, kLine);
-        if (x + 24 <= r.x + width) text(x + 4, r.y + 8, 9, kDim, std::to_string(b + 1), 0, true);
-        if (stride == 1 && beatPx >= 7)
-            for (int q = 1; q < app_.gridBeats(); ++q) {
-                const float bx = x + q * beatPx;
-                if (bx >= r.x + width) break;
-                line(bx, r.y + 22, bx, r.y + r.h - 2, kLine, .6f);
-            }
+        if (x + 24 <= r.x + width)
+            text(x + 4, r.y + 8, 9, kDim, std::to_string(b + (phase == 0. ? 1 : 2)), 0, true);
+    }
+    if (beatPx >= 7) {
+        // Swing uses the identical alternate-beat displacement as the click.
+        for (int beat = 0; beat < std::ceil(beats + phase); ++beat) {
+            const int inBar = beat % meter;
+            if (inBar == 0) continue;
+            const double offset = beat - phase + ((inBar & 1) ? .5 * st_.metroSwing : 0.);
+            const float bx = r.x + offset * beatPx;
+            if (offset >= 0. && bx < r.x + width) line(bx, r.y + 22, bx, r.y + r.h - 2, kLine, .6f);
+        }
     }
 }
 
@@ -585,7 +607,7 @@ void SamplerUI::timeline(Rect r) {
     const bool hasLoop = app_.loopExists() && st_.loopSamples > 0;
     const float sr = (float)app_.session().sampleRate(), loopSec = hasLoop ? (float)(st_.loopSamples / sr) : 0.f;
     if (!hasLoop) {
-        if (!st_.freeRecording) { text(tx + tw / 2, r.y + r.h / 2, 12, kDim, st_.freeArmed ? "WAITING FOR THE FIRST SOUND" : "NO LOOP: PRESS REC AND PLAY", 1, true); return; }
+        if (!st_.freeRecording) { text(tx + tw / 2, r.y + r.h / 2, 12, kDim, st_.recordPending ? app_.loopText() : st_.freeArmed ? "WAITING FOR THE FIRST SOUND" : "NO LOOP: PRESS REC AND PLAY", 1, true); return; }
         // the first take: its waveform is drawn as it is recorded, squeezed into the width (so the whole take is always in view), seconds on the ruler
         static float fp[18500]; const int n = app_.session().freePeaks(fp, 18500);
         const float secs = std::max(1.f, st_.freeSeconds);
@@ -598,7 +620,7 @@ void SamplerUI::timeline(Rect r) {
             v = std::min(1.f, v / mx);
             rrect({tx + a * bw, cy - std::max(0.5f, v * (wh / 2 - 3)), std::max(1.f, bw * 0.62f), std::max(1.f, v * (wh - 6))}, 0, kOrange);
         }
-        const float hx = tx + std::min(tw, tw * (n * 0.01f / secs));
+        const float hx = tx + std::min(tw, tw * (st_.freeSeconds / secs));
         rrect({hx - 1, r.y + 2, 2.2f, r.h - 2}, 0, kOrange);
         text(tx + tw - 4, r.y + 8, 9, kOrange, "REC " + num("%.1f", st_.freeSeconds) + " S", 2, true);
         return;
@@ -611,7 +633,7 @@ void SamplerUI::timeline(Rect r) {
         const float cy = wy + wh / 2, bw = tw / n, hx0 = tx + std::min(1.f, loopPos()) * tw;   // played = ink, still to come = dim
         for (int i = 0; i < n; i++) { const float v = std::min(1.f, pk[i] / mx); if (v > 0.01f) rrect({tx + i * bw, cy - v * (wh / 2 - 3), std::max(1.f, bw * 0.62f), std::max(1.f, v * (wh - 6))}, 0, rec ? kOrange : tx + i * bw < hx0 ? kPaper : kDim); }
     } else text(tx + tw / 2, wy + wh / 2, 10, kDim, "TRACK " + std::to_string(t + 1) + " HAS NO LOOP", 1, true);
-    const float hx = tx + std::min(1.f, loopPos()) * tw;
+    const float hx = tx + clamp01((float)(st_.pos / st_.loopSamples)) * tw;
     rrect({hx - 1, r.y + 2, 2.2f, r.h - 2}, 0, kOrange);
     hit({tx, r.y, tw, r.h}, [this, tx, tw](float x, float) { app_.scrub(0, clamp01((x - tx) / tw)); }, [this, tx, tw](float x, float) { app_.scrub(1, clamp01((x - tx) / tw)); }, [this] { app_.scrub(2, 0); });
 }
@@ -687,7 +709,7 @@ void SamplerUI::icon(int kind, float cx, float cy, uint32_t c) {
 void SamplerUI::deck(Rect r) {
     rrect({0, 0, W_, H_}, 0, kBg);
     const int t = app_.track();
-    const bool recOn = st_.freeRecording || st_.track_clip_rec[t], armed = st_.freeArmed, hasLoop = app_.loopExists() && st_.loopSamples > 0;
+    const bool recOn = st_.freeRecording || st_.track_clip_rec[t], armed = st_.freeArmed || st_.recordPending, hasLoop = app_.loopExists() && st_.loopSamples > 0;
     const int mic = app_.micState();
     // One grid: margin M, three zones (tape and transport on the left, tools in the middle, sample and knobs on the right, timeline below).
     // Six central tools use one evenly spaced vertical grid ending at the transport row.
@@ -771,12 +793,18 @@ void SamplerUI::deck(Rect r) {
         const float cx = M + 20 + i * 64;
         const bool on = i == 0 ? st_.playing : i == 2 ? recOn : false;
         icon(i, cx, ty, i == 2 ? kOrange : on ? kOrange : kPaper);
+        if (i == 2 && app_.countInEnabled()) {
+            circle(cx, ty, 5.f, kBg);
+            text(cx, ty - 17, 8, kOrange, st_.recordCountIn ?
+                 std::to_string(std::max(1, (int)std::ceil(st_.recordBeatsRemaining))) : "1 BAR", 1, true);
+        }
         if (on) rrect({cx - 12, ty + 14, 24, 2.7f}, 0, kOrange);
         if (i == 2 && armed && (now_ / 400) % 2 == 0) rrect({cx - 12, ty + 14, 24, 2.7f}, 0, kOrange);
-        tap({cx - 32, ty - 30, 64, timelineY - 3 - (ty - 30)}, [this, i] {
+        Rect transportHit{cx - 32, ty - 30, 64, timelineY - 3 - (ty - 30)};
+        if (i == 2) recordHit(transportHit);
+        else tap(transportHit, [this, i] {
             if (i == 0) app_.transportSet(true);
             else if (i == 1) app_.transportSet(false);
-            else if (i == 2) app_.loopRecord();
             else app_.loopClearTrack();
         });
     }

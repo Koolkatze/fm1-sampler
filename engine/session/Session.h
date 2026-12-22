@@ -36,6 +36,12 @@ public:
         int metroBeats, metroMode;
         float metroSwing, metroVolume, metroPhase, metroBpm;
         bool metroRecording;
+        bool recordPending, recordCountIn; int pendingRecordTrack;
+        float recordBeatsRemaining;
+        bool autoReadArmed; uint64_t autoReadSerial; int autoReadTrack; float autoReadBpm;
+        // Playback source frames per real sample and the phase of the first
+        // source frame on the absolute Correct Tempo click grid.
+        double gridRate, gridOriginBeat;
         bool flexProcessing;  // true while pitch-preserving loop render is pending
         float master_peak;
         float track_peak[kTracks];
@@ -130,6 +136,9 @@ public:
     void setRetLevel(int which, float v); // reverb / delay return gain (the effects run 100 % wet)
 
     // ---- looper ----
+    void requestLoopRecord(int track, bool countIn); // start only on a downbeat; STOP may count in
+    void cancelPendingRecord();
+    void setAutoReadTempo(bool armed);
     void freeRecord(int track, bool on);  // on: arm and wait for the first sound or note; the take defines the loop; off: end the take (or cancel while waiting)
     void clipRecord(int track, bool on);  // overdub on a track while the loop plays
     void clipClear(int track);
