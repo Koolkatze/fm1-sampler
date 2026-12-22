@@ -77,7 +77,7 @@ int main() {
     CHECK(pending.recordPending && !pending.recordCountIn && pending.playing && !pending.track_clip_rec[5],
           "PLAY schedules overdub, never produces count-in");
     CHECK(gridMatches(), "grid remains aligned with click after independent Tempo Flex change");
-    const int until=(int)std::lround(pending.recordBeatsRemaining*sr/2.);
+    const int until=(int)std::lround(pending.recordBeatsRemaining*sr/2.*pending.gridRate/pending.transportRate);
     pump(until-1);
     CHECK(s.status().recordPending && !s.status().track_clip_rec[5], "playing overdub waits until the next first beat");
     pump(1);

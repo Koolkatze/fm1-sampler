@@ -696,7 +696,7 @@ SamplerApp::Knobs SamplerApp::knobs(Page p) {
         k[0] = len;
         k[1] = act("DUPLICATE", "TURN: X2", true);
         k[2] = act("HALVE", "TURN: /2", false);
-        Knob b; b.name = "BARS / BPM"; b.valid = true; b.isChoice = true; b.value = std::to_string(gridBars(st_.loopSamples / s_.sampleRate() / std::max(.001, st_.gridRate))) + " / " + fmt("%.0f", correctBpm_); b.step = [](int) {}; b.set = [](float) {};
+        Knob b; b.name = "BARS / BPM"; b.valid = true; b.isChoice = true; b.value = std::to_string(st_.loopBars) + " / " + fmt("%.0f", correctBpm_); b.step = [](int) {}; b.set = [](float) {};
         k[3] = b;
         break;
     }
@@ -1254,8 +1254,10 @@ void SamplerApp::applyLoadedProject(const Session::LoadedProject& project) {
     autoReadArmed_ = false; s_.setAutoReadTempo(false); autoReadSeen_ = s_.status().autoReadSerial;
     countInEnabled_ = v11Project && m.tempoReserved[0] == 1;
     setReadTempoTrack(v11Project ? m.readTempoTrack : 0);
-    setCorrectTempoBpm(v11Project && std::isfinite(m.correctBpm) ? m.correctBpm : savedFlex * savedPitch * oldCorrection);
-    applyMetronome();
+    correctBpm_ = cl(v11Project && std::isfinite(m.correctBpm) ? m.correctBpm : savedFlex * savedPitch * oldCorrection, 30.f, 300.f);
+    haveTempoTap_ = false; tempoTapIntervals_.clear();
+    s_.setCorrectBpm(correctBpm_, false);
+    applyMetronome(false);
     scale_ = m.scale;
     reverbSize_ = m.reverbSize; reverbDw_ = m.reverbWet;
     delayTime_ = m.delayTime; delayFb_ = m.delayFeedback;
@@ -1587,7 +1589,7 @@ std::string SamplerApp::loopText() const {
     if (st_.freeRecording) return fmt("RECORDING %.1fS", st_.freeSeconds);
     if (st_.track_clip_rec[track_]) return "OVERDUB";
     if (!loopAny_) return "LOOP EMPTY";
-    return fmt("LOOP %.0fBPM ", correctBpm_) + std::to_string(gridBars(st_.loopSamples / s_.sampleRate() / std::max(.001, st_.gridRate))) + (gridBars(st_.loopSamples / s_.sampleRate() / std::max(.001, st_.gridRate)) == 1 ? " BAR" : " BARS");
+    return fmt("LOOP %.0fBPM ", correctBpm_) + std::to_string(st_.loopBars) + (st_.loopBars == 1 ? " BAR" : " BARS");
 }
 void SamplerApp::keyEvent(int raw, bool down, int velocity) {   // MIDI scene bank in LOOP mode; ordinary keyboard elsewhere
     if (raw < 0 || raw > 127) return;
@@ -2240,7 +2242,7 @@ void SamplerApp::hero(uint32_t now, const Knobs& k) {
         drawText(101, x0, y0 + 32, 2, PAPER, BLACK, cueActive_ ? "NOTE REPEAT" : "OCT+ + HOLD PLAY", 18);
     } else if (page_ == P_LEN) {   // the loop length in big letters
         char b[32];
-        if (st_.loopSamples > 0) snprintf(b, sizeof b, "%d BARS", gridBars(st_.loopSamples / s_.sampleRate() / std::max(.001, st_.gridRate))); else snprintf(b, sizeof b, "NO LOOP");
+        if (st_.loopSamples > 0) snprintf(b, sizeof b, "%d BARS", st_.loopBars); else snprintf(b, sizeof b, "NO LOOP");
         drawText(100, x0, y0 + 8, 3, ACCENT, BLACK, b, 9);
         snprintf(b, sizeof b, "%.1fS  %.0f BPM", st_.loopSamples / (double)SAMPLERATE, correctBpm_);
         drawText(101, x0, y0 + 32, 2, PAPER, BLACK, st_.loopSamples > 0 ? b : "REC TO MAKE ONE", 18);

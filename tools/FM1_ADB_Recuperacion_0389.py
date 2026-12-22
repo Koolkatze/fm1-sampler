@@ -190,7 +190,7 @@ def check_fm1p(path):
     if len(head) != 16:
         fail("Proyecto .fm1p demasiado pequeño.")
     magic, version, rate, size = struct.unpack("<4I", head)
-    if magic != 0x32504D46 or version != 2 or not (8000 <= rate <= 192000) or not (1 <= size <= 65536):
+    if magic != 0x32504D46 or version not in (2, 3, 4, 5, 6) or not (8000 <= rate <= 192000) or not (1 <= size <= 131072):
         fail("Cabecera FMP2 incompatible; no importar.")
     checksum, bytes_ = sha_file(path)
     if bytes_ <= 24 or bytes_ > MAX_PROJECT:

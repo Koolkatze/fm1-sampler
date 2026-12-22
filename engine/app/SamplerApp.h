@@ -306,7 +306,7 @@ private:
     bool haveTempoTap_ = false;
     std::deque<uint32_t> tempoTapIntervals_;
     void applyCorrectTempo(float bpm);
-    void applyMetronome() { s_.setMetronome(metroBeats_, metroSwing_, metroVolume_, metroMode_); }
+    void applyMetronome(bool resize = true) { s_.setMetronome(metroBeats_, metroSwing_, metroVolume_, metroMode_, resize); }
     struct MidiFx { float midiDrive=0.f, midiWow=0.f, midiChorus=0.f, midiPhaser=0.f, midiCutoff=1.f, midiResonance=0.f, midiExpression=1.f; };
     std::array<MidiFx, kTracks> midiFx_{};
     std::array<TrackState, kTracks> ts_;

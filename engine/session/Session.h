@@ -39,13 +39,14 @@ public:
         bool recordPending, recordCountIn; int pendingRecordTrack;
         float recordBeatsRemaining;
         bool autoReadArmed; uint64_t autoReadSerial; int autoReadTrack; float autoReadBpm;
-        // Playback source frames per real sample and the phase of the first
-        // source frame on the absolute Correct Tempo click grid.
-        double gridRate, gridOriginBeat;
+        // Source frames per nominal beat-time sample, anchored to full bars.
+        // Actual transport speed includes the independent playback effects.
+        double gridRate, gridOriginBeat, transportRate;
         bool flexProcessing;  // true while pitch-preserving loop render is pending
         float master_peak;
         float track_peak[kTracks];
         bool track_has_clip[kTracks], track_clip_rec[kTracks];
+        int32_t recordingFrames[kTracks]; // complete retained PCM, independent of active loop end
         uint32_t cpu_permille;   // audio block time / block duration, smoothed
         bool freeRecording; float freeSeconds;
         bool freeArmed;          // free take armed: waiting for the first sound
@@ -97,12 +98,12 @@ public:
     void clearSequencerSample(int track);
     void setMasterBpm(float bpm, bool enabled = true);
     // Musical grid calibration only; never changes clip playback rate or PCM.
-    void setCorrectBpm(float bpm);
+    void setCorrectBpm(float bpm, bool resize = true);
     void setGlobalPitch(float semitones, float cents);  // independent of tempo
     void setPitchedTempo(float ratio);                 // tape-like coupling
     // Metronome modes: 0 PLAY/REC, 1 REC, 2 OFF, 3 PLAY/REC MON, 4 REC MON, 5 OFF MON.
     // MON means hardware headphone monitor: never add click to the phone mix.
-    void setMetronome(int beats, float swing, float volume, int mode);
+    void setMetronome(int beats, float swing, float volume, int mode, bool resize = true);
 
 
     // ---- sampler (per track) ----
@@ -200,6 +201,9 @@ public:
     // changes the live playing project or the .fm1p archives.
     bool exportSong(const std::string& directory);
     int loopExportStatus() const; // 0 idle; 1 working; 2 done; -1 no loops/recording; -2 I/O failure; -3 empty/invalid SONG
+    // Original recording waveform and explicitly confirmed destructive trim.
+    int recordingPeaks(int track, float* out, int maxBins) const;
+    void trimRecording(int track, int32_t first, int32_t end);
     int loopPeaks(int track /* -1 = all tracks mixed */, float* out, int maxBins) const;
 
     // ---- microphone sampling ----

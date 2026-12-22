@@ -707,7 +707,7 @@ int main() {
             // of seconds based on the old unconstrained recording duration.
             run(.08);
             const int limit = std::max(40, (int)std::ceil(app.status().loopSamples /
-                 (sr * std::max(.01, app.status().gridRate)) / .1) + 10);
+                 (sr * std::max(.01, app.status().transportRate)) / .1) + 10);
             for (int i = 0; i < limit && (app.status().activeScene != slot ||
                  app.status().queuedScene >= 0); ++i) run(.1);
         };
@@ -829,7 +829,7 @@ int main() {
         app.setSongMode(true); run(0.06);
         app.playSong(); run(0.12);
         const int songLimit = std::max(40, (int)std::ceil(3. * compositionLength /
-            (sr * std::max(.01, app.status().gridRate)) / .1) + 20);
+            (sr * std::max(.01, app.status().transportRate)) / .1) + 20);
         for (int k = 0; k < songLimit && app.status().songPlaying; ++k) run(.1);
         CHECK(!app.status().songPlaying && !app.status().playing,
               "Song ends after the final scene instead of looping forever");
@@ -1446,7 +1446,7 @@ int main() {
         flex.seek(0.f);
         for (int k = 0; k < (int)(3.0 * SAMPLERATE / 256); ++k)
             flex.process(y.data(), x.data(), 256);
-        CHECK(flex.status().seqStep >= 23 && flex.status().seqStep <= 25,
+        CHECK(flex.status().seqStep >= 28 && flex.status().seqStep <= 29,
               "64/4 sequencer advances across three shorter loop cycles (step %d)",
               flex.status().seqStep);
     }
@@ -1631,13 +1631,13 @@ int main() {
         run(.1);
         CHECK(std::fabs(app.correctedTempoBpm() - 100.37f) < .001f &&
               std::fabs(app.status().bpm - raw.bpm) < .01f &&
-              app.status().loopSamples == raw.loopSamples,
-              "manual correction changes only grid calibration");
+              app.status().recordingFrames[0] == raw.recordingFrames[0] && app.status().loopBars == raw.loopBars,
+              "manual correction snaps loop end without modifying source or changing Flex");
         auto fine = app.knobs(SamplerApp::P_METRO_CORRECT)[3];
         fine.step(1); run(.1);
         CHECK(std::fabs(app.correctedTempoBpm() - 100.38f) < .001f &&
-              std::fabs(app.status().bpm - raw.bpm) < .01f && app.status().loopSamples == raw.loopSamples,
-              "cent-BPM adjustment leaves raw tempo and clip length unchanged");
+              std::fabs(app.status().bpm - raw.bpm) < .01f && app.status().recordingFrames[0] == raw.recordingFrames[0] && app.status().loopBars == raw.loopBars,
+              "cent-BPM adjustment leaves raw tempo, source and bar count unchanged");
         app.setCorrectTempoBpm(120.99f); fine.step(1);
         CHECK(std::fabs(app.correctedTempoBpm() - 121.f) < .001f, "K4 carries across integer BPM");
         fine.step(-1);

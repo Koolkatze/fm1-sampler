@@ -143,14 +143,14 @@ void SamplerUI::frame(uint32_t now) {
         projectSlotsMode_ = 0;
         projectConfirmSlot_ = -1;
         projectConfirmUntil_ = 0;
-        editor_ = false;
+        editor_ = false; recordingEditor_ = false; trimConfirm_ = false;
         tempoOpen_ = false;
     }
     if (seenRecoveryNavigation_ != app_.recoveryNavigationSerial()) {
         seenRecoveryNavigation_ = app_.recoveryNavigationSerial();
         const int view = app_.restoredView();
         sheetOpen_ = view == 4; editor_ = view == 3; performanceOpen_ = view == 2;
-        projectOpen_ = view == 1; tempoOpen_ = false; projectSlotsMode_ = 0;
+        projectOpen_ = view == 1; tempoOpen_ = false; recordingEditor_ = false; trimConfirm_ = false; projectSlotsMode_ = 0;
         projectConfirmSlot_ = -1; newProjectConfirmUntil_ = 0; haveActive_ = false;
         if (sheetOpen_) { app_.refreshLibrary(); buildBrowserRows(); }
     }
@@ -1065,7 +1065,7 @@ void SamplerUI::trackList(Rect r) {
         rrect(row, R_CARD, sel ? RAISED : SURFACE);
         stroke(row, R_CARD, sel ? ACCENT : OUTLINE, sel ? 2 : 1);
         text(row.x + 14, row.y + rh / 2, T_TITLE, sel ? ACCENT : TEXT, std::to_string(i + 1), 1, true);
-        const std::string lab = app_.padTrackWritable(i) ? app_.sampleLabel(i) : "IN USE - LOCKED";
+        const std::string lab = app_.padTrackWritable(i) ? (recordingEditor_ && st_.track_has_clip[i] ? "RECORDING" : app_.sampleLabel(i)) : "IN USE - LOCKED";
         text(row.x + 30, row.y + rh / 2 - 6, 11, lab.empty() ? DIM : TEXT, fit(lab.empty() ? "EMPTY" : lab, cw - 40, 11), 0, true);
         // level and loop mark
         const float lv = std::min(1.f, st_.track_peak[i] * 1.5f);
@@ -1079,10 +1079,14 @@ void SamplerUI::trackList(Rect r) {
 
 void SamplerUI::sampleArea(Rect r) {
     const int t = app_.track();
+    const float tabW = 82;
+    button({r.x+r.w-2*tabW-4,r.y,tabW,24}, "SAMPLE", !recordingEditor_, [this] { recordingEditor_=false; trimConfirm_=false; }, 10);
+    button({r.x+r.w-tabW,r.y,tabW,24}, "RECORDING", recordingEditor_, [this] { recordingEditor_=true; trimTrack_=-1; trimConfirm_=false; }, 10, true);
+    if (recordingEditor_) { recordingArea(r); return; }
     const auto ts = app_.state(t);
     const std::string lab = app_.sampleLabel(t);
-    text(r.x, r.y + 12, T_TITLE, lab.empty() ? DIM : TEXT, fit(lab.empty() ? "EMPTY TRACK: PICK A SAMPLE" : lab, r.w - 120, T_TITLE), 0, true);
-    text(r.x + r.w, r.y + 12, T_CAPTION, DIM, "TRACK " + std::to_string(t + 1), 2, true);
+    text(r.x, r.y + 12, T_TITLE, lab.empty() ? DIM : TEXT, fit(lab.empty() ? "EMPTY TRACK" : lab, r.w - 2*tabW - 8, T_TITLE), 0, true);
+
     // algorithm
     const float cw = (r.w - 5 * 4) / 6;
     for (int a = 0; a < 6; a++) {
@@ -1180,6 +1184,63 @@ void SamplerUI::sampleArea(Rect r) {
     button({br.x + br.w * 0.6f + 3, br.y, br.w * 0.4f - 3, br.h}, "LOAD FILE FROM DISK", false, [this] { app_.requestFile(); }, 11);
     const std::string ts_ = app_.toast();
     if (!ts_.empty()) text(r.x, br.y + br.h + 14, 11, ACCENT, ts_, 0, true);
+}
+
+void SamplerUI::recordingArea(Rect r) {
+    const int t = app_.track(), frames = st_.recordingFrames[t];
+    if (trimTrack_ != t || trimFrames_ != frames) {
+        trimTrack_=t; trimFrames_=frames; trimA_=0.f; trimB_=1.f; trimConfirm_=false;
+    }
+    text(r.x, r.y+12, T_TITLE, TEXT, "TRACK " + std::to_string(t+1), 0, true);
+    const bool locked = st_.freeRecording || st_.recordPending || st_.compositionValid || st_.activeScene >= 0 ||
+        std::any_of(std::begin(st_.track_clip_rec), std::end(st_.track_clip_rec), [](bool v){return v;});
+    text(r.x, r.y+38, T_CAPTION, DIM, frames > 0 ? "DRAG START / END  •  SOURCE PCM" : "SELECT A TRACK WITH A RECORDING", 0, true);
+    Rect w{r.x,r.y+56,r.w,143};
+    rrect(w,R_CARD,SURFACE); stroke(w,R_CARD,OUTLINE,1);
+    float peaks[Session::kLoopBins];
+    const int n=app_.session().recordingPeaks(t,peaks,Session::kLoopBins);
+    if (frames <= 0 || !n) {
+        text(w.x+w.w/2,w.y+w.h/2,13,DIM,"NO RECORDING",1,true); return;
+    }
+    float maxPeak=.08f; for(int i=0;i<n;++i) maxPeak=std::max(maxPeak,peaks[i]);
+    const float bw=w.w/n, cy=w.y+w.h/2;
+    for(int i=0;i<n;++i) {
+        const float u=(i+.5f)/n, level=std::min(1.f,peaks[i]/maxPeak);
+        if(level>0.001f) rrect({w.x+i*bw,cy-level*(w.h/2-13),std::max(1.f,bw),std::max(1.f,level*(w.h-26))},0,u>=trimA_ && u<=trimB_ ? TEXT : OUTLINE);
+    }
+    // Dim region beyond current loop end; original PCM stays visible and editable.
+    const float end=std::min(1.f,(float)(st_.loopSamples/frames));
+    if(end<1.f) {
+        line(w.x+end*w.w,w.y+17,w.x+end*w.w,w.y+w.h-4,DIM,1);
+        text(w.x+end*w.w-3,w.y+10,9,DIM,"LOOP END",2,true);
+    }
+    if(st_.pos<frames) line(w.x+w.w*(float)(st_.pos/frames),w.y+17,w.x+w.w*(float)(st_.pos/frames),w.y+w.h-4,ACCENT,1);
+    for(int h=0;h<2;++h) {
+        const float x=w.x+(h?trimB_:trimA_)*w.w;
+        line(x,w.y+2,x,w.y+w.h-2,ACCENT,2);
+        rrect({x-(h?12.f:0.f),w.y+3,12,16},1,ACCENT);
+        if(!locked) hit({x-16,w.y,32,w.h},[](float,float){},[this,w,h](float x,float){
+            const float u=clamp01((x-w.x)/w.w);
+            const float minimum=std::max(.001f,1.f/std::max(1,trimFrames_));
+            if(h) trimB_=std::max(trimA_+minimum,u);
+            else trimA_=std::min(trimB_-minimum,u);
+            trimA_=clamp01(trimA_); trimB_=clamp01(trimB_); trimConfirm_=false;
+        });
+    }
+    const double sec=(double)frames/app_.session().sampleRate();
+    text(r.x,r.y+213,11,TEXT,"START "+num("%.3f",sec*trimA_)+"s",0,true);
+    text(r.x+r.w,r.y+213,11,TEXT,"END "+num("%.3f",sec*trimB_)+"s",2,true);
+    text(r.x+r.w/2,r.y+232,11,ACCENT,"LENGTH "+num("%.3f",sec*(trimB_-trimA_))+"s",1,true);
+    const float width=(r.w-6)/2;
+    button({r.x,r.y+247,width,30},"RESET",false,[this]{trimA_=0.f;trimB_=1.f;trimConfirm_=false;},10);
+    const bool changed=trimA_>0.f || trimB_<1.f;
+    button({r.x+width+6,r.y+247,width,30},trimConfirm_?"CONFIRM TRIM":"APPLY TRIM",trimConfirm_,[this,t,frames,locked,changed]{
+        if(locked || !changed) return;
+        if(!trimConfirm_) {trimConfirm_=true;return;}
+        app_.session().trimRecording(t,(int32_t)std::lround(trimA_*frames),(int32_t)std::lround(trimB_*frames));
+        trimConfirm_=false; trimTrack_=-1;
+    },10,changed&&!locked);
+    text(r.x+r.w/2,r.y+292,10,DIM,locked?"STOP RECORDING / EXIT PERFORMANCE TO EDIT":"TRIM TRACK ONLY  •  LOOP LENGTH UNCHANGED",1,true);
 }
 
 void SamplerUI::pagePanel(Rect r) {

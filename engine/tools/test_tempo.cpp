@@ -26,7 +26,7 @@ int main() {
     app.selectMetronome(); app.gotoPage(SamplerApp::P_METRO_CORRECT);
     const uint8_t k3[] = {0xb0, 20, 65}; app.onMidi(k3, sizeof k3);
     CHECK(app.readTempoTrack() == 15 && app.correctedTempoBpm() == 110, "K3 selects track without reading");
-    const auto length = s.status().loopSamples;
+    const auto length = s.status().recordingFrames[15];
     app.tick(100);
     SamplerUI ui(app); ui.setSize(860, 400, 0, 0);
     for (bool light : {true, false}) {
@@ -43,14 +43,14 @@ int main() {
         if (light && read) { ui.touch(0, x, y, 101); ui.touch(2, x, y, 101); }
     }
     pump(1);
-    CHECK(std::fabs(app.correctedTempoBpm()-96) < .01f && s.status().metroBpm == 96 && app.tempoFlexBpm() == 137 && s.status().loopSamples == length, "read affects only grid, preserves recording and Flex");
+    CHECK(std::fabs(app.correctedTempoBpm()-96) < .01f && s.status().metroBpm == 96 && app.tempoFlexBpm() == 137 && s.status().recordingFrames[15] == length && s.status().loopBars == 1, "read snaps loop end, preserves source recording and Flex");
     CHECK(app.gridBars(2.5) == 1, "96 BPM, 4/4, one measure");
     app.setCorrectTempoBpm(192); CHECK(app.gridBars(2.5) == 2, "double corrected BPM doubles number of measures");
     app.knobs(SamplerApp::P_METRO_SETTINGS)[0].set(2.f/63.f);
     CHECK(app.gridBars(2.5) == 3 && app.gridBeats() == 3, "3/4 creates three measures including partial tail");
     app.setCorrectTempoBpm(120); app.setTempoFlexBpm(180); app.setPitchedTempo(.8);
     s.setSequencerBeats(64); s.seek(0); pump(100);
-    CHECK(s.status().metroBpm == 120 && s.status().seqStep >= 7 && s.status().seqStep <= 8, "one second at 120 BPM advances 8 steps, ignores tape effects");
+    CHECK(s.status().metroBpm == 120 && s.status().seqStep >= 11 && s.status().seqStep <= 12, "one second advances sequencer with physical tape travel while Correct BPM stays 120");
     s.clipRecord(0, true); pump(100); s.clipRecord(0, false); pump(1);
     CHECK(app.correctedTempoBpm() == 120 && app.tempoFlexBpm() == 180 && s.status().metroBpm == 120, "overdub does not change tempos");
     app.setReadTempoTrack(0); CHECK(app.readTempo() && std::fabs(app.correctedTempoBpm()-96)<.01f, "overdub shares the original loop tempo");
@@ -92,12 +92,12 @@ int main() {
         exact.freeRecord(0, false); process(1);
         const auto st = exact.status();
         CHECK(st.track_has_clip[0] && std::fabs(st.recordedBpm - 147.83f) < .001f &&
-              std::fabs(st.gridRate - 1.) < 1e-8 && !st.flexProcessing,
+              std::fabs(st.transportRate - 1.) < 1e-8 && !st.flexProcessing,
               "matching recorded decimal BPM yields unity rate without stretch");
         a.setTempoFlexBpm(147.82f); process(1);
         CHECK(std::fabs(exact.status().metroBpm - 147.83f) < .001f &&
               exact.status().loopSamples == st.loopSamples &&
-              exact.status().gridRate < 1., "one hundredth affects only playback rate, not clock or original audio length");
+              exact.status().transportRate < 1., "one hundredth affects only playback rate, not clock or original audio length");
         // Draw the real phone page and activate the increment half of the
         // fine touch control. Its neighbor TAP and READ must remain independent.
         a.tick(100); SamplerUI phone(a); phone.setSize(860, 400, 0, 0);
@@ -125,6 +125,20 @@ int main() {
         }
         CHECK(clicked && std::fabs(a.tempoFlexBpm() - 147.84f) < .001f &&
               std::fabs(a.correctedTempoBpm() - 147.83f) < .001f, "Tempo Flex dial supports direct fine touch adjustment");
+        a.selectTrack(0); a.tick(110); phone.setEditor(true);
+        for (bool light : {true,false}) {
+            theme::apply(light); phone.frame(111);
+            float x=0,y=0;
+            for (const auto& op : phone.ops()) if(op.type==UiOp::TEXT && op.text=="RECORDING" && op.f[0]>300) {x=op.f[0];y=op.f[1];}
+            if(x>0) {phone.touch(0,x,y,112);phone.touch(2,x,y,112);phone.frame(113);}
+            bool apply=false,start=false,end=false;
+            for(const auto& op:phone.ops()) if(op.type==UiOp::TEXT) {
+                apply |= op.text=="APPLY TRIM";
+                start |= op.text.find("START ")==0;
+                end |= op.text.find("END ")==0;
+            }
+            CHECK(x>0 && apply && start && end,light?"Light recording editor exposes trim":"Dark recording editor exposes trim");
+        }
     }
     return fails ? 1 : 0;
 }

@@ -60,6 +60,7 @@ private:
     void reel(float cx, float cy, float r, float ang);
     void trackList(Rect r);
     void sampleArea(Rect r);
+    void recordingArea(Rect r);
     void pagePanel(Rect r);
     void librarySheet();
     void openLibrary();
@@ -100,6 +101,9 @@ private:
     bool projectRight_ = false;  // narrow screens: show columns in separate tabs
     bool shortcutHelpVisible_ = true; // informational only, saved with app preferences
     float dragY_ = 0, dragV_ = 0;
+    bool recordingEditor_ = false, trimConfirm_ = false;
+    int trimTrack_ = -1, trimFrames_ = 0;
+    float trimA_ = 0.f, trimB_ = 1.f;
     static constexpr int kHist = 118;   // the mixer picture: the last four seconds of the active channel (its level, the sidechain source, the gain it is pulled down to)
     float hOwn_[kHist] = {}, hSrc_[kHist] = {}, hGain_[kHist] = {}; int hPos_ = 0, hTrack_ = -1; uint32_t hAt_ = 0;
 };
