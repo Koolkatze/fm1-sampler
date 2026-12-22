@@ -13,7 +13,7 @@
 
 class Session {
 public:
-    static constexpr int kTracks = 8;
+    static constexpr int kTracks = 16; // sixteen independent audio tracks; metronome is separate
     static constexpr int kVoiceMax = 32;
     static constexpr int kLoopBins = 400;
     static constexpr int kScenes = 12;   // C1..B1
@@ -27,15 +27,26 @@ public:
         bool playing;
         double pos;              // samples inside the loop
         double loopSamples;      // 0 = no loop yet
-        float bpm;
+        float bpm; // selected Tempo Flex (with Pitched Tempo effect)
+        float recordedBpm; // unprocessed shared loop tempo; valid only for populated tracks
         int loopBars;
         int seqStep, seqBeats;
         int seqScene; // 0..7 selected active sequencer scene, -1 when silent
         bool sequencerEnabled;
+        int metroBeats, metroMode;
+        float metroSwing, metroVolume, metroPhase, metroBpm;
+        bool metroRecording;
+        bool recordPending, recordCountIn; int pendingRecordTrack;
+        float recordBeatsRemaining;
+        bool autoReadArmed; uint64_t autoReadSerial; int autoReadTrack; float autoReadBpm;
+        // Source frames per nominal beat-time sample, anchored to full bars.
+        // Actual transport speed includes the independent playback effects.
+        double gridRate, gridOriginBeat, transportRate;
         bool flexProcessing;  // true while pitch-preserving loop render is pending
         float master_peak;
         float track_peak[kTracks];
         bool track_has_clip[kTracks], track_clip_rec[kTracks];
+        int32_t recordingFrames[kTracks]; // complete retained PCM, independent of active loop end
         uint32_t cpu_permille;   // audio block time / block duration, smoothed
         bool freeRecording; float freeSeconds;
         bool freeArmed;          // free take armed: waiting for the first sound
@@ -49,8 +60,8 @@ public:
         // another scene is active in LOOP or SONG performance mode.
         bool compositionValid;
         int32_t compositionSamples;
-        uint8_t compositionTracks;
-        uint8_t sceneTracks[kScenes]; // which of 8 loops belongs to each scene
+        uint16_t compositionTracks;
+        uint16_t sceneTracks[kScenes]; // which of 16 looper tracks belongs to each scene
         uint8_t sceneSequencers[kScenes]; // 0 = no sequencer, 1..8 = complete step scene
         int activeScene, queuedScene;
         bool songPlaying;
@@ -82,11 +93,17 @@ public:
     void replaceSequencerScene(int slot, int beats, const SeqPattern& grid); // project restoration, one queued update
     void setSequencerBeats(int beats);           // numerator 1..64, denominator 4
     void setSequencerStep(int track, int step, int velocity, int note = 60); // velocity 0..127, note 0..127
+    void setSequencerVolume(int track, float gain); // 0..1.5; 1 = original sequencer level
     void loadSequencerSamplePath(const std::string& path, int track);
     void clearSequencerSample(int track);
-    void setMasterBpm(float bpm);
+    void setMasterBpm(float bpm, bool enabled = true);
+    // Musical grid calibration only; never changes clip playback rate or PCM.
+    void setCorrectBpm(float bpm, bool resize = true);
     void setGlobalPitch(float semitones, float cents);  // independent of tempo
     void setPitchedTempo(float ratio);                 // tape-like coupling
+    // Metronome modes: 0 PLAY/REC, 1 REC, 2 OFF, 3 PLAY/REC MON, 4 REC MON, 5 OFF MON.
+    // MON means hardware headphone monitor: never add click to the phone mix.
+    void setMetronome(int beats, float swing, float volume, int mode, bool resize = true);
 
 
     // ---- sampler (per track) ----
@@ -104,6 +121,9 @@ public:
     std::vector<float> sliceFractions(int track) const;                        // KIT: slice starts (0..1 of the sample) and the end of the last one
     void setStretch(int track, float speed, float semitones, bool commit);     // commit: the knob rested, (re)build the stretched copy offline
     void setLfo(int track, const Lfo& l);
+    void setLiveBend(int track, float semitones);
+    void setLiveMod(int track, float depth);
+    void setMidiControl(int track, int cc, float value);
     void setArp(int track, bool on, int rate /*0..11*/, int pattern /*0..4*/, int octaves /*1..4*/, float gate /*0.05..0.95*/);
     void setTape(int track, float sat, float tone, float wobble, float hiss, float mix, float bits);
 
@@ -117,6 +137,9 @@ public:
     void setRetLevel(int which, float v); // reverb / delay return gain (the effects run 100 % wet)
 
     // ---- looper ----
+    void requestLoopRecord(int track, bool countIn); // start only on a downbeat; STOP may count in
+    void cancelPendingRecord();
+    void setAutoReadTempo(bool armed);
     void freeRecord(int track, bool on);  // on: arm and wait for the first sound or note; the take defines the loop; off: end the take (or cancel while waiting)
     void clipRecord(int track, bool on);  // overdub on a track while the loop plays
     void clipClear(int track);
@@ -128,12 +151,16 @@ public:
     void scrubEnd();                      // the finger lifts: the tape returns to the transport speed, or comes to a stop
     void seek(float fraction);            // move the playhead to a place of the loop (0..1): all loops share it
     void setCue(bool on, int division);    // momentary beat-repeat from current position; 0..5 = 1/1..1/32
-    void captureScene(int slot, uint8_t tracks = 0xff, int sequencerScene = -1); // -1 OFF; otherwise one of 8 complete sequencer scenes
+    void captureScene(int slot, uint16_t tracks = 0xffff, int sequencerScene = -1); // -1 OFF; otherwise one of 8 complete sequencer scenes
     void clearScene(int slot);
     void launchScene(int slot);            // quantized to the next bar
     void startSong(const std::vector<int>& order);
     void stopSong();
-    void beginPerformanceMode(); // snapshot current eight-track composition on audio thread
+    static constexpr int kSeqBanks = kSeqScenes + kScenes;
+    void beginPadEdit(int slot, bool audio);
+    void endPadEdit();
+    void attachPadSequencer(int slot, int bank);
+    void beginPerformanceMode(); // snapshot current sixteen-track composition on audio thread
     void restoreComposition();   // EXIT / COMPOSE / HOME restore audio clips and transport
     void cancelSceneLaunch();  // leave LOOP mode without stopping currently audible loops
     void saveArrangement(const std::vector<int>& order);
@@ -142,6 +169,7 @@ public:
     // All disk work runs off the audio callback. A loaded payload is applied
     // atomically on the audio thread before the UI receives its metadata.
     static constexpr int kProjectSlots = 16;
+    static constexpr int kRecoverySlot = kProjectSlots; // private CURRENT_SESSION, never a user slot
     struct LoadedProject {
         int slot = -1;
         std::vector<uint8_t> appState;
@@ -152,6 +180,10 @@ public:
                      const std::array<std::string, kTracks>& samplePaths,
                      const std::array<std::string, kSeqTracks>& seqSamplePaths);
     bool loadProject(int slot);
+    bool newRecoveryProject(std::vector<uint8_t> metadata);
+    int recoveryOperation() const;
+    uint64_t recoveryRevision() const;
+    void restorePadEditor(int slot, uint16_t writable);
     bool takeLoadedProject(LoadedProject& output);
     bool projectExists(int slot) const;
     int projectOperation() const; // 0 idle, 1 saving, 2 saved, -1 failed, 3 loading, 4 loaded, -2 failed
@@ -169,6 +201,9 @@ public:
     // changes the live playing project or the .fm1p archives.
     bool exportSong(const std::string& directory);
     int loopExportStatus() const; // 0 idle; 1 working; 2 done; -1 no loops/recording; -2 I/O failure; -3 empty/invalid SONG
+    // Original recording waveform and explicitly confirmed destructive trim.
+    int recordingPeaks(int track, float* out, int maxBins) const;
+    void trimRecording(int track, int32_t first, int32_t end);
     int loopPeaks(int track /* -1 = all tracks mixed */, float* out, int maxBins) const;
 
     // ---- microphone sampling ----

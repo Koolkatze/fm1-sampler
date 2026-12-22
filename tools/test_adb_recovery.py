@@ -70,6 +70,8 @@ class RecoveryHostTests(unittest.TestCase):
             fm1.check_fm1p(good)
             with patch.object(fm1, "check_device", side_effect=AssertionError("ADB called")):
                 fm1.import_project(good, 1, fm1.PACKAGES["scenes"], False, False)
+            good.write_bytes(struct.pack("<4I", 0x32504D46, 6, 44100, 4) + b"meta" + b"\0" * 64)
+            fm1.check_fm1p(good)
             good.write_bytes(b"not-a-project")
             with self.assertRaises(fm1.FM1Error):
                 fm1.check_fm1p(good)

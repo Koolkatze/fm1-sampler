@@ -322,9 +322,15 @@ void fm1_app_midi_received(unsigned source, const uint8_t *m, size_t n)
     unsigned clock = m[0] == 0xf8 || m[0] == 0xfa || m[0] == 0xfb || m[0] == 0xfc || m[0] == 0xf2;
     if (clock && !groove_midi_clock_accept(source, m[0])) return;
     (void)fm1_midi_post(m, n);
+    /* Sampler controller: forward external DIN channel messages to the USB host even
+     * when the device's stored Thru preferences are disabled. Preserve the
+     * original channel and data bytes; merge with configured Thru below. */
+    unsigned sampler_usb = (source == FM1_MIDI_DIN && m[0] >= 0x80 && m[0] < 0xf0 &&
+        n == size(m[0]) && m[1] < 128 && (n == 2 || m[2] < 128)) ? (1U << FM1_MIDI_USB) : 0;
     if (m[0] == 0xff) enqueue(2, 0, (config.flags | config.thru) & 7U, 0xff, 0, 0);
-    if (((config.thru >> 3) & 3U) == source && m[0] != 0xff && (m[0] < 0xf0 || clock)) {
-        unsigned ports = config.thru & 7U & ~(1U << source) & fm1_midi_output_ports();
+    if (sampler_usb || (((config.thru >> 3) & 3U) == source && m[0] != 0xff && (m[0] < 0xf0 || clock))) {
+        unsigned configured = ((config.thru >> 3) & 3U) == source ? config.thru & 7U : 0;
+        unsigned ports = (configured | sampler_usb) & ~(1U << source) & fm1_midi_output_ports();
         enqueue(2, 16U + (m[0] & 15U), ports, m[0], n > 1 ? m[1] : 0, n > 2 ? m[2] : 0);
     }
 }
